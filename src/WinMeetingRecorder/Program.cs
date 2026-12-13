@@ -481,7 +481,7 @@ public static class Program
         });
 
         // API: Box設定の保存
-        app.MapPost("/api/config/box", (ConfigService configService, BoxConfigSaveRequest req) =>
+        app.MapPost("/api/config/box", (ConfigService configService, RecordingWorkflowService workflow, BoxConfigSaveRequest req) =>
         {
             var config = configService.LoadConfig();
             config.Box ??= new BoxConfig();
@@ -495,6 +495,10 @@ public static class Program
             if (req.BypassProxy.HasValue) config.Box.BypassProxy = req.BypassProxy.Value;
 
             configService.SaveConfig(config);
+            if (req.AutoUploadOnStop.HasValue && !workflow.IsRecording)
+            {
+                workflow.ResetSessionAutoUploadOverride();
+            }
             return Results.Ok(new { success = true, message = "Box設定を保存しました。" });
         });
 
@@ -1023,6 +1027,7 @@ public static class Program
                 sessionId = activeSession?.SessionId,
                 elapsedSeconds = (int)workflow.ElapsedTime.TotalSeconds,
                 memo = workflow.CurrentMemo,
+                autoUploadOnStop = workflow.EffectiveAutoUploadOnStop,
                 currentFile = audioEngine.CurrentOutputFile,
                 isCapturing = screenEngine.IsCapturing,
                 capturedCount = screenEngine.CapturedCount,
@@ -1076,7 +1081,8 @@ public static class Program
                 req?.MonitorIndex,
                 req?.EnableScreenCapture,
                 req?.ThemeId,
-                req?.Memo);
+                req?.Memo,
+                req?.AutoUploadOnStop);
 
             var res = await workflow.StartRecordingAsync(opt);
             if (!res.Success)
@@ -1155,6 +1161,19 @@ public static class Program
         {
             workflow.UpdateCurrentMemo(req.Memo);
             return Results.Ok(new { message = "メモを更新しました。", memo = req.Memo });
+        });
+
+        // API: 今回セッションのBox自動アップロード有無を切り替え（停止後は既定値へ自動復帰）
+        app.MapPost("/api/record/auto-upload", (RecordingWorkflowService workflow, SessionAutoUploadRequest req) =>
+        {
+            bool current = workflow.SetSessionAutoUpload(req.AutoUpload);
+            return Results.Ok(new
+            {
+                message = current
+                    ? "停止時にBoxへ自動アップロードします。"
+                    : "今回はBoxへ自動アップロードせず、ローカルに保留します。",
+                autoUploadOnStop = current
+            });
         });
 
         // API: 録音停止 ＆ パイプライン自動化 (ワークフロー統合)
@@ -1380,7 +1399,8 @@ public record RecordStartRequest(
     int? MonitorIndex, 
     bool? EnableScreenCapture,
     string? ThemeId = null,
-    string? Memo = null);
+    string? Memo = null,
+    bool? AutoUploadOnStop = null);
 
 public record RecordStopRequest(
     bool? AutoUpload = null, 
@@ -1394,6 +1414,8 @@ public record RecordDeviceSwitchRequest(
     bool SwitchCapture = false);
 
 public record SessionMemoRequest(string? Memo);
+
+public record SessionAutoUploadRequest(bool AutoUpload);
 
 public record SessionThemeRequest(string ThemeId);
 

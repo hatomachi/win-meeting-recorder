@@ -74,18 +74,34 @@ public static class IndexHtml
         </div>
       </div>
 
-      <!-- 行2: 会議メモ (1行・任意) -->
-      <div class="relative">
-        <div class="flex items-center space-x-2 bg-slate-950 border border-slate-700/80 rounded-lg px-2.5 py-1.5 focus-within:border-indigo-500 transition">
-          <span class="text-xs text-slate-400">📝</span>
-          <input 
-            type="text" 
-            id="meetingMemoInput" 
-            placeholder="会議メモ / 件名 (例: ○○定例、△△さん1on1 等・空欄でもOK)" 
-            class="flex-1 bg-transparent text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
-          />
-          <span id="memoSaveStatus" class="text-[10px] text-emerald-400 opacity-0 transition-opacity">保存済 ✓</span>
+      <!-- 行2: 会議メモ (1行・任意) ＋ 今回のBox自動UPトグル -->
+      <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+        <div class="relative flex-1 min-w-[200px]">
+          <div class="flex items-center space-x-2 bg-slate-950 border border-slate-700/80 rounded-lg px-2.5 py-1.5 focus-within:border-indigo-500 transition">
+            <span class="text-xs text-slate-400">📝</span>
+            <input 
+              type="text" 
+              id="meetingMemoInput" 
+              placeholder="会議メモ / 件名 (例: ○○定例、△△さん1on1 等・空欄でもOK)" 
+              class="flex-1 bg-transparent text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+            />
+            <span id="memoSaveStatus" class="text-[10px] text-emerald-400 opacity-0 transition-opacity">保存済 ✓</span>
+          </div>
         </div>
+        <button
+          id="sessionAutoUploadBtn"
+          type="button"
+          role="switch"
+          aria-checked="true"
+          title="今回の録音停止時にBoxへ自動アップロードするか切替（予備録音時はOFFでローカル保留・次回録音時に既定へ自動復帰）"
+          class="shrink-0 inline-flex items-center space-x-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer bg-slate-950/90 border-emerald-500/40 text-emerald-300 hover:bg-slate-900"
+        >
+          <span id="sessionAutoUploadIcon" class="text-xs">📤</span>
+          <span id="sessionAutoUploadText" class="text-[11px] whitespace-nowrap">Box自動UP</span>
+          <span id="sessionAutoUploadTrack" class="relative inline-flex h-4 w-7 items-center rounded-full bg-emerald-600 transition-colors">
+            <span id="sessionAutoUploadThumb" class="inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform translate-x-3.5"></span>
+          </span>
+        </button>
       </div>
 
       <!-- 行3: Zoom風インラインデバイスピル ＆ 音量メーター -->
@@ -460,6 +476,11 @@ public static class IndexHtml
     const shotPreviewHint = document.getElementById('shotPreviewHint');
     const meetingMemoInput = document.getElementById('meetingMemoInput');
     const memoSaveStatus = document.getElementById('memoSaveStatus');
+    const sessionAutoUploadBtn = document.getElementById('sessionAutoUploadBtn');
+    const sessionAutoUploadIcon = document.getElementById('sessionAutoUploadIcon');
+    const sessionAutoUploadText = document.getElementById('sessionAutoUploadText');
+    const sessionAutoUploadTrack = document.getElementById('sessionAutoUploadTrack');
+    const sessionAutoUploadThumb = document.getElementById('sessionAutoUploadThumb');
 
     // スクショギャラリーモーダル要素
     const imageGalleryModal = document.getElementById('imageGalleryModal');
@@ -563,6 +584,57 @@ public static class IndexHtml
     let isRecording = false;
     let timerInterval = null;
     let startTime = null;
+    let sessionAutoUpload = true;
+    let isUpdatingAutoUpload = false;
+
+    function updateSessionAutoUploadUI(enabled) {
+      sessionAutoUpload = !!enabled;
+      if (!sessionAutoUploadBtn) return;
+
+      sessionAutoUploadBtn.setAttribute('aria-checked', String(sessionAutoUpload));
+      if (sessionAutoUpload) {
+        sessionAutoUploadBtn.className = 'shrink-0 inline-flex items-center space-x-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer bg-slate-950/90 border-emerald-500/40 text-emerald-300 hover:bg-slate-900';
+        sessionAutoUploadIcon.textContent = '📤';
+        sessionAutoUploadText.textContent = 'Box自動UP';
+        sessionAutoUploadTrack.className = 'relative inline-flex h-4 w-7 items-center rounded-full bg-emerald-600 transition-colors';
+        sessionAutoUploadThumb.className = 'inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform translate-x-3.5';
+        themeSegmentContainer.classList.remove('opacity-50');
+      } else {
+        sessionAutoUploadBtn.className = 'shrink-0 inline-flex items-center space-x-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer bg-amber-950/50 border-amber-500/60 text-amber-300 hover:bg-amber-950/70';
+        sessionAutoUploadIcon.textContent = '⏸️';
+        sessionAutoUploadText.textContent = 'Box自動UP (保留)';
+        sessionAutoUploadTrack.className = 'relative inline-flex h-4 w-7 items-center rounded-full bg-slate-700 transition-colors';
+        sessionAutoUploadThumb.className = 'inline-block h-3 w-3 transform rounded-full bg-amber-200 shadow transition-transform translate-x-0.5';
+        themeSegmentContainer.classList.add('opacity-50');
+      }
+    }
+
+    sessionAutoUploadBtn.addEventListener('click', async () => {
+      if (isUpdatingAutoUpload) return;
+      const nextVal = !sessionAutoUpload;
+      const prevVal = sessionAutoUpload;
+      isUpdatingAutoUpload = true;
+      updateSessionAutoUploadUI(nextVal);
+
+      try {
+        const res = await fetch('/api/record/auto-upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ autoUpload: nextVal })
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        updateSessionAutoUploadUI(data.autoUploadOnStop ?? nextVal);
+        setTimeout(loadLogs, 150);
+      } catch (err) {
+        console.error('自動アップロード切替エラー:', err);
+        updateSessionAutoUploadUI(prevVal);
+      } finally {
+        isUpdatingAutoUpload = false;
+      }
+    });
 
     // 設定モーダルの開閉
     openSettingsBtn.addEventListener('click', () => {
@@ -813,6 +885,7 @@ public static class IndexHtml
         await loadConfig();
         await loadBoxStatus();
         await loadThemes();
+        await pollStatusOnce();
       } catch (err) {
         boxStatusResult.textContent = '❌ 保存エラー: ' + err.message;
         boxStatusResult.className = 'text-[11px] text-rose-400 mt-1';
@@ -869,6 +942,7 @@ public static class IndexHtml
           boxDevToken.value = cfg.box.developerToken || '';
           boxAutoUpload.checked = cfg.box.autoUploadOnStop ?? true;
           boxBypassProxy.checked = cfg.box.bypassProxy ?? false;
+          updateSessionAutoUploadUI(boxAutoUpload.checked);
         }
         if (cfg.screen) {
           const sec = cfg.screen.checkIntervalSec ?? Math.round((cfg.screen.checkIntervalMs || 5000) / 1000);
@@ -974,7 +1048,8 @@ public static class IndexHtml
             monitorIndex: monitorIndex,
             enableScreenCapture: true,
             themeId: currentSelectedThemeId,
-            memo: memo
+            memo: memo,
+            autoUploadOnStop: sessionAutoUpload
           })
         });
         const data = await res.json();
@@ -1013,12 +1088,21 @@ public static class IndexHtml
       recordBtnText.textContent = '停止中...';
       isStoppingLocally = true;
 
+      const targetAutoUpload = sessionAutoUpload;
+
       uploadProgressContainer.classList.remove('hidden');
       uploadSuccessMessage.classList.add('hidden');
-      uploadStatusText.textContent = 'BoxへZIP圧縮・アップロード準備中...';
-      uploadCountBadge.textContent = '処理中';
-      uploadProgressBar.style.width = '20%';
-      uploadProgressBar.className = 'bg-blue-600 h-2 rounded-full transition-all duration-300';
+      if (targetAutoUpload) {
+        uploadStatusText.textContent = 'BoxへZIP圧縮・アップロード準備中...';
+        uploadCountBadge.textContent = '処理中';
+        uploadProgressBar.style.width = '20%';
+        uploadProgressBar.className = 'bg-blue-600 h-2 rounded-full transition-all duration-300';
+      } else {
+        uploadStatusText.textContent = '💾 音声をMP3圧縮し、ローカルスプールへ一時保存中...';
+        uploadCountBadge.textContent = 'ローカル保存中';
+        uploadProgressBar.style.width = '40%';
+        uploadProgressBar.className = 'bg-amber-500 h-2 rounded-full transition-all duration-300';
+      }
 
       const memo = meetingMemoInput.value.trim() || null;
 
@@ -1027,7 +1111,7 @@ public static class IndexHtml
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            autoUpload: boxAutoUpload.checked,
+            autoUpload: targetAutoUpload,
             themeId: currentSelectedThemeId,
             memo: memo
           })
@@ -1067,8 +1151,11 @@ public static class IndexHtml
             uploadProgressBar.className = 'bg-rose-500 h-2 rounded-full';
           } else {
             uploadProgressBar.style.width = '100%';
-            uploadStatusText.textContent = '✅ ローカル保存が完了しました。';
-            uploadCountBadge.textContent = '完了';
+            uploadProgressBar.className = 'bg-amber-500 h-2 rounded-full transition-all duration-300';
+            uploadStatusText.textContent = targetAutoUpload
+              ? '⏸️ Box未認証のため、ローカル（未送信スプール）に保存しました。'
+              : '⏸️ Box自動送信をスキップし、ローカル（未送信スプール）に保留しました。';
+            uploadCountBadge.textContent = '保留済';
           }
         } else {
           uploadStatusText.textContent = `❌ 停止処理エラー: ${data.error || '停止処理に失敗しました'}`;
@@ -1080,6 +1167,7 @@ public static class IndexHtml
       } finally {
         isStoppingLocally = false;
         recordBtn.disabled = false;
+        await pollStatusOnce();
         await loadPendingSessions();
         await loadLogs();
       }
@@ -1240,6 +1328,10 @@ public static class IndexHtml
 
         if (data.sessionId) {
           activeSessionId = data.sessionId;
+        }
+
+        if (!isUpdatingAutoUpload && !isStoppingLocally && data.autoUploadOnStop !== undefined && data.autoUploadOnStop !== sessionAutoUpload) {
+          updateSessionAutoUploadUI(data.autoUploadOnStop);
         }
 
         if (data.isRecording && !isRecording) {
@@ -1673,13 +1765,20 @@ public static class IndexHtml
           });
           themeButtonsHtml += '</div>';
 
+          const uploadState = item.pipeline ? item.pipeline.upload : '';
+          const statusChipHtml = !isActiveNow && uploadState === 'skipped'
+            ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px]">⏸️ 保留</span>`
+            : (!isActiveNow && uploadState === 'error'
+              ? `<span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[10px]">⚠️ 送信失敗</span>`
+              : '');
+
           const actionButtonsHtml = isActiveNow
             ? `<span class="px-2 py-1 rounded bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[10px] font-semibold animate-pulse">🔴 記録中</span>`
             : `<button onclick="manualUploadBox('${sessionEscaped}')" class="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold transition flex items-center space-x-1">
                  <span>🚀</span>
                  <span>Box送信</span>
                </button>
-               <button onclick="deleteSession('${sessionEscaped}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300 text-[11px] transition">削除</button>`;
+               <button onclick="deleteSession('${sessionEscaped}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300 text-[11px] transition">🗑️ 削除</button>`;
 
           const screenshotHtml = item.screenshotCount > 0
             ? `<button onclick="openSessionGallery('${sessionEscaped}')" class="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-indigo-600/40 border border-slate-700 hover:border-indigo-500/60 text-indigo-300 hover:text-white transition cursor-pointer" title="撮影済みスクリーンショットをプレビュー">
@@ -1692,6 +1791,7 @@ public static class IndexHtml
             <div class="flex items-center justify-between gap-1 flex-wrap">
               <div class="flex items-center space-x-2">
                 <span class="font-mono text-slate-200 text-xs font-semibold">📁 ${sessionEscaped}</span>
+                ${statusChipHtml}
                 ${themeButtonsHtml}
               </div>
               <div class="flex items-center space-x-1.5">

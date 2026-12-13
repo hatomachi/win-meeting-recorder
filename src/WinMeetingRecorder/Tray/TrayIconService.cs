@@ -111,17 +111,22 @@ public class TrayIconService : IDisposable
             string themeName = !string.IsNullOrEmpty(authStatus.ActiveThemeName)
                 ? authStatus.ActiveThemeName
                 : "未設定";
+            bool effectiveAutoUpload = _workflow.EffectiveAutoUploadOnStop;
+            string preNote = effectiveAutoUpload
+                ? ""
+                : "⚠️ 今回の録音は「Box自動UP OFF（ローカル保留）」に設定されています。\n\n";
 
             var dialogResult = MessageBox.Show(
-                $"会議記録を停止し、Boxへアップロードしますか？\n\n" +
+                $"{preNote}会議記録を停止し、Boxへアップロードしますか？\n\n" +
                 $"📁 保存先テーマ: 【{themeName}】\n\n" +
                 $"・[はい]: このテーマで停止し、Boxへアップロードします。\n" +
                 $"・[いいえ]: アップロードを保留し、ローカルに保管します。\n" +
-                $"  (後でWeb操作盤からテーマ変更して送信、または次の録音をすぐ開始できます)\n" +
+                $"  (後でWeb操作盤からテーマ変更して送信、または確認後に削除できます)\n" +
                 $"・[キャンセル]: 録音をそのまま継続します。",
                 "WinMeetingRecorder - 記録停止確認",
                 MessageBoxButtons.YesNoCancel,
-                MessageBoxIcon.Question);
+                MessageBoxIcon.Question,
+                effectiveAutoUpload ? MessageBoxDefaultButton.Button1 : MessageBoxDefaultButton.Button2);
 
             if (dialogResult == DialogResult.Cancel)
             {
@@ -367,13 +372,14 @@ public class TrayIconService : IDisposable
             string timeStr = $"{(int)elapsed.TotalMinutes:D2}:{elapsed.Seconds:D2}";
             int levelPct = (int)(_audioEngine.CurrentAudioLevel * 100);
             var health = _workflow.GetHealthStatus();
+            string autoUploadTag = _workflow.EffectiveAutoUploadOnStop ? "" : " | ⏸️自動UP OFF";
             if (health.OverallStatus == "warning")
             {
-                _headerItem.Text = $"⚠️ 録音中・注意 ({timeStr}) [ロック/状態確認]";
+                _headerItem.Text = $"⚠️ 録音中・注意 ({timeStr}) [ロック/状態確認{autoUploadTag}]";
             }
             else
             {
-                _headerItem.Text = $"🔴 録音中 ({timeStr}) [音声: {levelPct}% | 🛡️保護ON]";
+                _headerItem.Text = $"🔴 録音中 ({timeStr}) [音声: {levelPct}% | 🛡️保護ON{autoUploadTag}]";
             }
         }
         else
@@ -507,9 +513,10 @@ public class TrayIconService : IDisposable
         var elapsed = _workflow.ElapsedTime;
         string timeStr = $"{(int)elapsed.TotalMinutes:D2}:{elapsed.Seconds:D2}";
         int levelPct = (int)(audioLevel * 100);
+        string autoUploadSuffix = _workflow.EffectiveAutoUploadOnStop ? "" : " [保留]";
         string tooltip = hasWarning
             ? $"WinMeetingRecorder [⚠️注意(ロック/状態確認) {timeStr}]"
-            : $"WinMeetingRecorder [録音中: {timeStr} | 音声: {levelPct}%]";
+            : $"WinMeetingRecorder [録音中: {timeStr} | 音声: {levelPct}%{autoUploadSuffix}]";
         if (tooltip.Length > 63) tooltip = tooltip.Substring(0, 63);
 
         ApplyBitmapAsIcon(bmp, tooltip);

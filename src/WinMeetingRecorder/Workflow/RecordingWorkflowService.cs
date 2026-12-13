@@ -40,7 +40,8 @@ public record RecordStartOptions(
     int? MonitorIndex = null, 
     bool? EnableScreenCapture = null,
     string? ThemeId = null,
-    string? Memo = null);
+    string? Memo = null,
+    bool? AutoUploadOnStop = null);
 
 public record RecordingHealthStatus(
     string OverallStatus,
@@ -80,6 +81,7 @@ public class RecordingWorkflowService
     private DateTime? _recordStartTime;
     private string? _selectedThemeId;
     private string? _currentMemo;
+    private bool? _sessionAutoUploadOverride;
     private SessionImageItem? _latestCapturedImage;
 
     private const int DeviceSilenceNoticeThresholdSec = 10;
@@ -186,6 +188,47 @@ public class RecordingWorkflowService
                 _spoolService.UpdateSessionMemo(_activeSession.SessionId, _currentMemo);
             }
             Console.WriteLine($"[Workflow] 録音セッションのメモを更新しました: {_currentMemo ?? "(空)"}");
+        }
+    }
+
+    /// <summary>
+    /// 現在有効な「停止時のBox自動アップロード」予定状態（セッション一時切替 ＞ 既定設定）
+    /// </summary>
+    public bool EffectiveAutoUploadOnStop
+    {
+        get
+        {
+            bool? overrideVal;
+            lock (_lock)
+            {
+                overrideVal = _sessionAutoUploadOverride;
+            }
+            return overrideVal ?? _configService.LoadConfig().Box.AutoUploadOnStop;
+        }
+    }
+
+    /// <summary>
+    /// 今回の録音セッションに限定して停止時のBox自動アップロード有無を切り替える（停止後に既定へ自動リセット）
+    /// </summary>
+    public bool SetSessionAutoUpload(bool autoUpload)
+    {
+        lock (_lock)
+        {
+            _sessionAutoUploadOverride = autoUpload;
+            string stateLabel = autoUpload ? "ON (停止時にBox自動送信)" : "OFF (今回はローカル保留)";
+            AppLogger.Info($"📤 今回のBox自動アップロードを変更しました: {stateLabel}");
+            return autoUpload;
+        }
+    }
+
+    /// <summary>
+    /// セッション限定の自動アップロード上書きを解除し、既定設定へ戻す
+    /// </summary>
+    public void ResetSessionAutoUploadOverride()
+    {
+        lock (_lock)
+        {
+            _sessionAutoUploadOverride = null;
         }
     }
 
@@ -425,6 +468,11 @@ public class RecordingWorkflowService
             _selectedThemeId = options?.ThemeId ?? boxConfig.SelectedThemeId;
             var themeName = boxConfig.Themes.FirstOrDefault(t => t.Id == _selectedThemeId)?.Name;
             _currentMemo = string.IsNullOrWhiteSpace(options?.Memo) ? null : options.Memo.Trim();
+            if (options?.AutoUploadOnStop.HasValue == true)
+            {
+                _sessionAutoUploadOverride = options.AutoUploadOnStop.Value;
+            }
+            bool plannedAutoUpload = _sessionAutoUploadOverride ?? boxConfig.AutoUploadOnStop;
 
             // スプールディレクトリとメタデータの初期化 (テーマも永続化)
             var session = _spoolService.CreateSession(monitorIdx, screenInfo.Name, _currentMemo, _selectedThemeId, themeName);
@@ -469,7 +517,8 @@ public class RecordingWorkflowService
 
                 string displayThemeName = themeName ?? _selectedThemeId ?? "既定";
                 var memoInfo = !string.IsNullOrWhiteSpace(_currentMemo) ? $" [メモ: {_currentMemo}]" : "";
-                AppLogger.Info($"🎙️ 会議記録を開始しました (テーマ: {displayThemeName}{memoInfo} / セッション: {session.SessionId})");
+                var uploadInfo = plannedAutoUpload ? "" : " [自動UP: OFF(ローカル保留)]";
+                AppLogger.Info($"🎙️ 会議記録を開始しました (テーマ: {displayThemeName}{memoInfo}{uploadInfo} / セッション: {session.SessionId})");
                 RecordingStarted?.Invoke(session.SessionId);
 
                 return Task.FromResult(new RecordingStartResult(
@@ -595,6 +644,7 @@ public class RecordingWorkflowService
         string? stoppingSessionId;
         string? stoppingSessionDir;
         string? stoppingMemo;
+        bool? sessionAutoUploadOverride;
 
         lock (_lock)
         {
@@ -606,10 +656,13 @@ public class RecordingWorkflowService
             stoppingSessionId = _activeSession?.SessionId;
             stoppingSessionDir = _activeSession?.SpoolDirectory;
             stoppingMemo = !string.IsNullOrWhiteSpace(memo) ? memo.Trim() : _currentMemo;
+            sessionAutoUploadOverride = _sessionAutoUploadOverride;
             _activeSession = null;
             _latestCapturedImage = null;
             _recordStartTime = null;
             _currentMemo = null;
+            // 次回の録音時は既定設定（通常ON）へ自動リセットして送り忘れを防止する
+            _sessionAutoUploadOverride = null;
         }
 
         StopWatchdogLoop();
@@ -680,8 +733,8 @@ public class RecordingWorkflowService
                 ? overrideThemeId 
                 : (metadata?.ThemeId ?? _selectedThemeId ?? appConfig.Box.SelectedThemeId);
 
-            // 4. Box アップロード判定
-            bool shouldUpload = autoUpload ?? appConfig.Box.AutoUploadOnStop;
+            // 4. Box アップロード判定 (明示引数 > セッション一時切替 > 既定設定)
+            bool shouldUpload = autoUpload ?? sessionAutoUploadOverride ?? appConfig.Box.AutoUploadOnStop;
             BoxUploadResult? boxResult = null;
 
             if (shouldUpload && appConfig.Box.IsAuthenticated && !string.IsNullOrEmpty(stoppingSessionDir))
@@ -729,7 +782,7 @@ public class RecordingWorkflowService
                 _spoolService.UpdateMetadata(metadata);
                 string reason = !appConfig.Box.IsAuthenticated
                     ? "Box未認証のため自動アップロード保留"
-                    : (!shouldUpload ? "自動アップロードOFF設定のため保留" : "アップロード保留");
+                    : (!shouldUpload ? "自動アップロードOFFのためローカル保留" : "アップロード保留");
                 UpdateProgress("completed", $"会議記録をローカルに保管しました（{reason}）。", 100);
                 PipelineCompleted?.Invoke("会議記録のローカル保存が完了しました。");
                 AppLogger.Info($"📁 会議記録をローカルに保管しました ({reason} / セッション: {stoppingSessionId})");
