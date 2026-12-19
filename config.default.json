@@ -13,6 +13,7 @@
     "ClientId": "mmlizw2yk4vnqabn5nzxl0724umwljal",
     "ClientSecret": "qbc5Pa4nKGo7srCQUcY7uN5awMKcTKGa",
     "Domain": "",
+    "PersonalFolderName": "WinMeetingRecorder_個人用",
     "Themes": [
       {
         "id": "employee_only",
@@ -23,9 +24,28 @@
         "id": "all_share",
         "name": "全体共有",
         "box_id": "433029580764"
+      },
+      {
+        "id": "personal",
+        "name": "個人限",
+        "box_id": "personal"
       }
     ],
     "AutoUploadOnStop": true,
     "BypassProxy": false
+  },
+  "Backend": {
+    "PushUrl": "",
+    "AuthToken": "",
+    "AuthHeaderName": "Authorization",
+    "BypassProxy": true,
+    "IgnoreSslErrors": false,
+    "TimeoutSec": 30,
+    "UseDownscopedToken": true,
+    "DownscopeScopes": "base_explorer item_download item_upload item_rename item_delete",
+    "EnableAutoRekick": true,
+    "RekickStaleMinutes": 30,
+    "RekickCheckIntervalMinutes": 30,
+    "RekickSharedOwnFilesOnly": true
   }
 }

@@ -7,6 +7,8 @@ namespace WinMeetingRecorder.Box;
 /// </summary>
 public class MeetingTheme
 {
+    public const string PersonalBoxIdKeyword = "personal";
+
     [JsonPropertyName("id")]
     public string Id { get; set; } = "";
 
@@ -15,6 +17,13 @@ public class MeetingTheme
 
     [JsonPropertyName("box_folder_id")]
     public string BoxFolderId { get; set; } = "";
+
+    /// <summary>
+    /// 明示的に個人専用フォルダテーマとして指定するフラグ (任意)
+    /// </summary>
+    [JsonPropertyName("is_personal")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsPersonalFlag { get; set; }
 
     /// <summary>
     /// config.json で "box_id" または "folder_id" と記載されても読み書きできるようにするエイリアス
@@ -40,4 +49,14 @@ public class MeetingTheme
                 BoxFolderId = value;
         }
     }
+
+    /// <summary>
+    /// ログイン中ユーザー自身のBox個人領域に専用フォルダを自動作成して保存する「個人限」テーマかどうか
+    /// </summary>
+    [JsonIgnore]
+    public bool IsPersonal =>
+        IsPersonalFlag == true ||
+        string.Equals(Id, "personal", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(BoxFolderId, PersonalBoxIdKeyword, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(BoxFolderId, "auto_personal", StringComparison.OrdinalIgnoreCase);
 }

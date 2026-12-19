@@ -448,6 +448,7 @@ public static class Program
         // DI コンテナ登録
         builder.Services.AddSingleton<ConfigService>();
         builder.Services.AddSingleton<BoxService>();
+        builder.Services.AddSingleton<BackendPushService>();
         builder.Services.AddSingleton<PromptService>();
         builder.Services.AddSingleton<AiService>();
         builder.Services.AddSingleton<SpoolService>();
@@ -490,9 +491,24 @@ public static class Program
             if (req.ClientSecret != null) config.Box.ClientSecret = req.ClientSecret.Trim();
             if (req.SharedFolderId != null) config.Box.SharedFolderId = req.SharedFolderId.Trim();
             if (req.Domain != null) config.Box.Domain = req.Domain.Trim();
+            if (req.PersonalFolderName != null)
+            {
+                var trimmedName = req.PersonalFolderName.Trim();
+                if (!string.IsNullOrWhiteSpace(trimmedName) &&
+                    !string.Equals(config.Box.PersonalFolderName, trimmedName, StringComparison.Ordinal))
+                {
+                    config.Box.PersonalFolderName = trimmedName;
+                    // フォルダ名設定が変更された場合は次回送信時に再解決させる
+                    config.Box.PersonalFolderId = null;
+                }
+            }
             if (req.DeveloperToken != null) config.Box.DeveloperToken = string.IsNullOrWhiteSpace(req.DeveloperToken) ? null : req.DeveloperToken.Trim();
             if (req.AutoUploadOnStop.HasValue) config.Box.AutoUploadOnStop = req.AutoUploadOnStop.Value;
             if (req.BypassProxy.HasValue) config.Box.BypassProxy = req.BypassProxy.Value;
+            if (req.EnablePersonalTheme.HasValue) config.Box.EnablePersonalTheme = req.EnablePersonalTheme.Value;
+            if (req.ApiBaseUrl != null) config.Box.ApiBaseUrl = string.IsNullOrWhiteSpace(req.ApiBaseUrl) ? null : req.ApiBaseUrl.Trim();
+            if (req.UploadBaseUrl != null) config.Box.UploadBaseUrl = string.IsNullOrWhiteSpace(req.UploadBaseUrl) ? null : req.UploadBaseUrl.Trim();
+            if (req.OAuthTokenUrl != null) config.Box.OAuthTokenUrl = string.IsNullOrWhiteSpace(req.OAuthTokenUrl) ? null : req.OAuthTokenUrl.Trim();
 
             configService.SaveConfig(config);
             if (req.AutoUploadOnStop.HasValue && !workflow.IsRecording)
@@ -500,6 +516,72 @@ public static class Program
                 workflow.ResetSessionAutoUploadOverride();
             }
             return Results.Ok(new { success = true, message = "Box設定を保存しました。" });
+        });
+
+        // API: 後段社内サーバ連携 (PUSH通知 ＆ 自動再キック) 設定の保存
+        app.MapPost("/api/config/backend", (ConfigService configService, BackendConfigSaveRequest req) =>
+        {
+            var config = configService.LoadConfig();
+            config.Backend ??= new BackendConfig();
+
+            if (req.PushUrl != null) config.Backend.PushUrl = req.PushUrl.Trim();
+            if (req.AuthToken != null) config.Backend.AuthToken = req.AuthToken.Trim();
+            if (req.AuthHeaderName != null)
+            {
+                config.Backend.AuthHeaderName = string.IsNullOrWhiteSpace(req.AuthHeaderName)
+                    ? "Authorization"
+                    : req.AuthHeaderName.Trim();
+            }
+            if (req.BypassProxy.HasValue) config.Backend.BypassProxy = req.BypassProxy.Value;
+            if (req.IgnoreSslErrors.HasValue) config.Backend.IgnoreSslErrors = req.IgnoreSslErrors.Value;
+            if (req.TimeoutSec.HasValue) config.Backend.TimeoutSec = Math.Clamp(req.TimeoutSec.Value, 5, 300);
+            if (req.UseDownscopedToken.HasValue) config.Backend.UseDownscopedToken = req.UseDownscopedToken.Value;
+            if (req.DownscopeScopes != null)
+            {
+                config.Backend.DownscopeScopes = string.IsNullOrWhiteSpace(req.DownscopeScopes)
+                    ? "base_explorer item_download item_upload item_rename item_delete"
+                    : req.DownscopeScopes.Trim();
+            }
+            if (req.EnableAutoRekick.HasValue) config.Backend.EnableAutoRekick = req.EnableAutoRekick.Value;
+            if (req.RekickStaleMinutes.HasValue) config.Backend.RekickStaleMinutes = Math.Max(0, req.RekickStaleMinutes.Value);
+            if (req.RekickCheckIntervalMinutes.HasValue) config.Backend.RekickCheckIntervalMinutes = Math.Max(0, req.RekickCheckIntervalMinutes.Value);
+            if (req.RekickSharedOwnFilesOnly.HasValue) config.Backend.RekickSharedOwnFilesOnly = req.RekickSharedOwnFilesOnly.Value;
+
+            configService.SaveConfig(config);
+            return Results.Ok(new { success = true, message = "後段サーバ連携設定を保存しました。" });
+        });
+
+        // API: 後段社内サーバへの疎通テスト
+        app.MapPost("/api/backend/test", async (
+            ConfigService configService,
+            BackendPushService backendPushService,
+            BackendConfigSaveRequest? req) =>
+        {
+            var baseCfg = configService.LoadConfig().Backend;
+            var testCfg = new BackendConfig
+            {
+                PushUrl = req?.PushUrl != null ? req.PushUrl.Trim() : baseCfg.PushUrl,
+                AuthToken = req?.AuthToken != null ? req.AuthToken.Trim() : baseCfg.AuthToken,
+                AuthHeaderName = !string.IsNullOrWhiteSpace(req?.AuthHeaderName) ? req!.AuthHeaderName.Trim() : baseCfg.AuthHeaderName,
+                BypassProxy = req?.BypassProxy ?? baseCfg.BypassProxy,
+                IgnoreSslErrors = req?.IgnoreSslErrors ?? baseCfg.IgnoreSslErrors,
+                TimeoutSec = req?.TimeoutSec ?? baseCfg.TimeoutSec
+            };
+
+            var res = await backendPushService.TestConnectionAsync(testCfg);
+            return Results.Ok(res);
+        });
+
+        // API: Box親直下に滞留している未処理ZIPの手動検知・再キック実行
+        app.MapPost("/api/backend/rekick", async (
+            BackendPushService backendPushService,
+            BackendRekickRequest? req) =>
+        {
+            var res = await backendPushService.ScanAndRekickStaleZipsAsync(
+                manualTrigger: true,
+                ignoreStaleAge: req?.IgnoreStaleAge ?? false,
+                triggerReason: "api_manual");
+            return Results.Ok(res);
         });
 
         // API: 画面キャプチャ設定の保存
@@ -1346,15 +1428,18 @@ public static class Program
         }
         Console.WriteLine("========================================");
 
+        // Kestrel サーバー開始前に BackendPushService を実体化し、Boxアップロード後PUSHフックおよび未処理ZIP自動再キックワーカーを起動
+        var workflowService = app.Services.GetRequiredService<RecordingWorkflowService>();
+        var audioEngine = app.Services.GetRequiredService<AudioEngine>();
+        var boxService = app.Services.GetRequiredService<BoxService>();
+        var backendPushService = app.Services.GetRequiredService<BackendPushService>();
+        backendPushService.StartBackgroundWorker();
+
         // Kestrel サーバーを非同期で開始
         var serverTask = app.RunAsync("http://0.0.0.0:5000");
 
         // Windows Forms 初期化
         ApplicationConfiguration.Initialize();
-
-        var workflowService = app.Services.GetRequiredService<RecordingWorkflowService>();
-        var audioEngine = app.Services.GetRequiredService<AudioEngine>();
-        var boxService = app.Services.GetRequiredService<BoxService>();
 
         // 起動時にBoxテーマ台帳を非同期で事前ロード
         _ = Task.Run(async () =>
@@ -1440,9 +1525,30 @@ public record BoxConfigSaveRequest(
     string? ClientSecret = null,
     string? SharedFolderId = null,
     string? Domain = null,
+    string? PersonalFolderName = null,
     string? DeveloperToken = null,
     bool? AutoUploadOnStop = null,
-    bool? BypassProxy = null);
+    bool? BypassProxy = null,
+    bool? EnablePersonalTheme = null,
+    string? ApiBaseUrl = null,
+    string? UploadBaseUrl = null,
+    string? OAuthTokenUrl = null);
+
+public record BackendConfigSaveRequest(
+    string? PushUrl = null,
+    string? AuthToken = null,
+    string? AuthHeaderName = null,
+    bool? BypassProxy = null,
+    bool? IgnoreSslErrors = null,
+    int? TimeoutSec = null,
+    bool? UseDownscopedToken = null,
+    string? DownscopeScopes = null,
+    bool? EnableAutoRekick = null,
+    int? RekickStaleMinutes = null,
+    int? RekickCheckIntervalMinutes = null,
+    bool? RekickSharedOwnFilesOnly = null);
+
+public record BackendRekickRequest(bool IgnoreStaleAge = false);
 
 public record ScreenConfigSaveRequest(
     int? CheckIntervalSec = null,

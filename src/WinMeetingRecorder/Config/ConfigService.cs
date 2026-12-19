@@ -126,9 +126,10 @@ public class ConfigService
             }
             else
             {
-                // すでに %AppData% に存在する場合でも、Box 共通設定およびローカルテーマ設定を同期
+                // すでに %AppData% に存在する場合でも、Box 共通設定・テーマ・後段サーバ設定を同期
                 config.Screen ??= new ScreenConfig();
                 config.Box ??= new BoxConfig();
+                config.Backend ??= new BackendConfig();
 
                 var bundled = LoadBundledConfig();
                 if (bundled != null)
@@ -142,26 +143,60 @@ public class ConfigService
                         modified = true;
                     }
 
-                    if (string.IsNullOrWhiteSpace(config.Box.ClientId) && !string.IsNullOrWhiteSpace(bundled.Box.ClientId))
+                    if (string.IsNullOrWhiteSpace(config.Box.ClientId) && !string.IsNullOrWhiteSpace(bundled.Box?.ClientId))
                     {
                         config.Box.ClientId = bundled.Box.ClientId;
                         modified = true;
                     }
-                    if (string.IsNullOrWhiteSpace(config.Box.ClientSecret) && !string.IsNullOrWhiteSpace(bundled.Box.ClientSecret))
+                    if (string.IsNullOrWhiteSpace(config.Box.ClientSecret) && !string.IsNullOrWhiteSpace(bundled.Box?.ClientSecret))
                     {
                         config.Box.ClientSecret = bundled.Box.ClientSecret;
                         modified = true;
                     }
-                    if (string.IsNullOrWhiteSpace(config.Box.Domain) && !string.IsNullOrWhiteSpace(bundled.Box.Domain))
+                    if (string.IsNullOrWhiteSpace(config.Box.Domain) && !string.IsNullOrWhiteSpace(bundled.Box?.Domain))
                     {
                         config.Box.Domain = bundled.Box.Domain;
                         modified = true;
                     }
+                    if (string.IsNullOrWhiteSpace(config.Box.PersonalFolderName) && !string.IsNullOrWhiteSpace(bundled.Box?.PersonalFolderName))
+                    {
+                        config.Box.PersonalFolderName = bundled.Box.PersonalFolderName;
+                        modified = true;
+                    }
                     if ((string.IsNullOrWhiteSpace(config.Box.SharedFolderId) || config.Box.SharedFolderId == "0") &&
-                        !string.IsNullOrWhiteSpace(bundled.Box.SharedFolderId))
+                        !string.IsNullOrWhiteSpace(bundled.Box?.SharedFolderId))
                     {
                         config.Box.SharedFolderId = bundled.Box.SharedFolderId;
                         modified = true;
+                    }
+
+                    // ★後段社内サーバ設定 (Backend): 社内配布用 config.json で PushUrl が指定・更新された場合に %AppData% へ自動同期
+                    if (bundled.Backend != null && !string.IsNullOrWhiteSpace(bundled.Backend.PushUrl))
+                    {
+                        bool shouldSyncBackend =
+                            string.IsNullOrWhiteSpace(config.Backend.PushUrl) ||
+                            !string.Equals(config.Backend.LastSyncedBundledPushUrl, bundled.Backend.PushUrl, StringComparison.Ordinal);
+
+                        if (shouldSyncBackend)
+                        {
+                            config.Backend.PushUrl = bundled.Backend.PushUrl;
+                            config.Backend.LastSyncedBundledPushUrl = bundled.Backend.PushUrl;
+                            if (!string.IsNullOrWhiteSpace(bundled.Backend.AuthToken))
+                                config.Backend.AuthToken = bundled.Backend.AuthToken;
+                            if (!string.IsNullOrWhiteSpace(bundled.Backend.AuthHeaderName))
+                                config.Backend.AuthHeaderName = bundled.Backend.AuthHeaderName;
+                            config.Backend.BypassProxy = bundled.Backend.BypassProxy;
+                            config.Backend.IgnoreSslErrors = bundled.Backend.IgnoreSslErrors;
+                            config.Backend.TimeoutSec = bundled.Backend.TimeoutSec;
+                            config.Backend.UseDownscopedToken = bundled.Backend.UseDownscopedToken;
+                            if (!string.IsNullOrWhiteSpace(bundled.Backend.DownscopeScopes))
+                                config.Backend.DownscopeScopes = bundled.Backend.DownscopeScopes;
+                            config.Backend.EnableAutoRekick = bundled.Backend.EnableAutoRekick;
+                            config.Backend.RekickStaleMinutes = bundled.Backend.RekickStaleMinutes;
+                            config.Backend.RekickCheckIntervalMinutes = bundled.Backend.RekickCheckIntervalMinutes;
+                            config.Backend.RekickSharedOwnFilesOnly = bundled.Backend.RekickSharedOwnFilesOnly;
+                            modified = true;
+                        }
                     }
 
                     if (modified)
@@ -176,10 +211,30 @@ public class ConfigService
                 }
             }
 
-            // テーマが未設定の場合はデフォルト（社員限定、全体共有）を生成
+            config.Screen ??= new ScreenConfig();
+            config.Box ??= new BoxConfig();
+            config.Backend ??= new BackendConfig();
+
+            // テーマが未設定の場合はデフォルト（社員限定、全体共有、個人限）を生成
             if (config.Box.Themes == null || config.Box.Themes.Count == 0)
             {
                 config.Box.Themes = BoxConfig.CreateDefaultThemes(config.Box.SharedFolderId);
+            }
+
+            // 既存の2択設定からアップグレードした環境でも「個人限」が選択できるよう自動補完
+            if (config.Box.EnablePersonalTheme && !config.Box.Themes.Any(t => t.IsPersonal))
+            {
+                config.Box.Themes.Add(new WinMeetingRecorder.Box.MeetingTheme
+                {
+                    Id = "personal",
+                    Name = "個人限",
+                    BoxFolderId = WinMeetingRecorder.Box.MeetingTheme.PersonalBoxIdKeyword
+                });
+            }
+
+            if (string.IsNullOrWhiteSpace(config.Box.PersonalFolderName))
+            {
+                config.Box.PersonalFolderName = "WinMeetingRecorder_個人用";
             }
 
             // 選択中のテーマが無効または空の場合は、先頭のテーマを選択

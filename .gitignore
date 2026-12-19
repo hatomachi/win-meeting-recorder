@@ -30,6 +30,7 @@ dist/
 .env.local
 
 # Local data & temp files
+/config.json
 *.log
 data/
 temp/

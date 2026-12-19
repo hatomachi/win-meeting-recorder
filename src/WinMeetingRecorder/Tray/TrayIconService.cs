@@ -108,9 +108,14 @@ public class TrayIconService : IDisposable
         _stopItem = new ToolStripMenuItem("⏹️ 記録を停止...", null, async (s, e) =>
         {
             var authStatus = _boxService.GetAuthStatus();
+            var themes = _boxService.GetThemesAsync().GetAwaiter().GetResult();
+            var activeTheme = themes.FirstOrDefault(t => t.Id == authStatus.ActiveThemeId);
             string themeName = !string.IsNullOrEmpty(authStatus.ActiveThemeName)
                 ? authStatus.ActiveThemeName
                 : "未設定";
+            string personalNote = activeTheme?.IsPersonal == true
+                ? " (🔒 自分のBox個人専用フォルダへ保存)"
+                : "";
             bool effectiveAutoUpload = _workflow.EffectiveAutoUploadOnStop;
             string preNote = effectiveAutoUpload
                 ? ""
@@ -118,7 +123,7 @@ public class TrayIconService : IDisposable
 
             var dialogResult = MessageBox.Show(
                 $"{preNote}会議記録を停止し、Boxへアップロードしますか？\n\n" +
-                $"📁 保存先テーマ: 【{themeName}】\n\n" +
+                $"📁 保存先テーマ: 【{themeName}】{personalNote}\n\n" +
                 $"・[はい]: このテーマで停止し、Boxへアップロードします。\n" +
                 $"・[いいえ]: アップロードを保留し、ローカルに保管します。\n" +
                 $"  (後でWeb操作盤からテーマ変更して送信、または確認後に削除できます)\n" +
@@ -618,7 +623,8 @@ public class TrayIconService : IDisposable
             foreach (var theme in themes)
             {
                 var isSelected = theme.Id == status.ActiveThemeId;
-                var item = new ToolStripMenuItem(theme.Name, null, (s, e) =>
+                var label = theme.IsPersonal ? $"🔒 {theme.Name} (自分のBox個人領域)" : theme.Name;
+                var item = new ToolStripMenuItem(label, null, (s, e) =>
                 {
                     _boxService.SelectTheme(theme.Id);
                     UpdateThemeMenuItems();

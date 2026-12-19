@@ -17,7 +17,41 @@ public record BoxUploadResult(
     string? FolderId = null,
     string? FolderUrl = null,
     string? FileId = null,
-    string? FileName = null);
+    string? FileName = null,
+    bool? PushSent = null,
+    string? PushMessage = null);
+
+public record BoxScopedTokenResult(
+    string AccessToken,
+    int ExpiresInSeconds,
+    bool IsDownscoped);
+
+public record BoxFolderZipItem(
+    string FileId,
+    string FileName,
+    string FolderId,
+    long Size,
+    DateTime CreatedAtUtc,
+    DateTime ModifiedAtUtc,
+    string? CreatedByLogin,
+    string? ModifiedByLogin);
+
+public record BoxUploadedSessionInfo(
+    string SessionId,
+    string? Memo,
+    MeetingTheme Theme,
+    string FolderId,
+    string FileId,
+    string FileName,
+    long FileSizeBytes,
+    string? UploadedByLogin,
+    DateTime UploadedAtUtc);
+
+public record BoxPostUploadPushOutcome(
+    bool Attempted,
+    bool Success,
+    string Message,
+    bool IsDownscoped = false);
 
 public record BoxAuthStatus(
     bool IsConfigured, 
@@ -97,6 +131,8 @@ public class BoxService
     private readonly ConfigService _configService;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
+    private readonly SemaphoreSlim _personalFolderLock = new(1, 1);
+    private Func<BoxUploadedSessionInfo, Task<BoxPostUploadPushOutcome>>? _postUploadCallback;
 
     public event Action<BoxAuthStatus>? AuthStatusChanged;
     public event Action<List<MeetingTheme>>? ThemesUpdated;
@@ -105,6 +141,11 @@ public class BoxService
     public BoxService(ConfigService configService)
     {
         _configService = configService;
+    }
+
+    public void RegisterPostUploadCallback(Func<BoxUploadedSessionInfo, Task<BoxPostUploadPushOutcome>> callback)
+    {
+        _postUploadCallback = callback;
     }
 
     /// <summary>
@@ -269,7 +310,7 @@ public class BoxService
             { "redirect_uri", RedirectUri }
         };
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.box.com/oauth2/token")
+        using var request = new HttpRequestMessage(HttpMethod.Post, boxConfig.GetOAuthTokenUrl())
         {
             Content = new FormUrlEncodedContent(parameters)
         };
@@ -368,7 +409,7 @@ public class BoxService
                     { "client_secret", boxConfig.ClientSecret }
                 };
 
-                using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.box.com/oauth2/token")
+                using var request = new HttpRequestMessage(HttpMethod.Post, boxConfig.GetOAuthTokenUrl())
                 {
                     Content = new FormUrlEncodedContent(parameters)
                 };
@@ -420,7 +461,8 @@ public class BoxService
     {
         return await ExecuteWithTokenRetryAsync(async token =>
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.box.com/2.0/users/me");
+            var apiBase = _configService.LoadConfig().Box.GetApiBaseUrl();
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{apiBase}/users/me");
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
             var res = await Http.SendAsync(req);
@@ -533,6 +575,7 @@ public class BoxService
     {
         return await ExecuteWithTokenRetryAsync(async token =>
         {
+            var uploadBase = _configService.LoadConfig().Box.GetUploadBaseUrl();
             var createAttrJson = JsonSerializer.Serialize(new
             {
                 name = fileName,
@@ -540,7 +583,7 @@ public class BoxService
             });
 
             var (res, jsonRes) = await SendMultipartUploadAsync(
-                "https://upload.box.com/api/2.0/files/content",
+                $"{uploadBase}/files/content",
                 createAttrJson,
                 filePath,
                 fileName,
@@ -555,7 +598,7 @@ public class BoxService
                     AppLogger.Info($"[BoxService] ℹ️ 同名ZIPがBox上に既に存在するため新バージョンとして上書きします: {fileName} (File ID: {existingFileId})");
                     var updateAttrJson = JsonSerializer.Serialize(new { name = fileName });
                     (res, jsonRes) = await SendMultipartUploadAsync(
-                        $"https://upload.box.com/api/2.0/files/{existingFileId}/content",
+                        $"{uploadBase}/files/{existingFileId}/content",
                         updateAttrJson,
                         filePath,
                         fileName,
@@ -619,12 +662,13 @@ public class BoxService
     {
         return await ExecuteWithTokenRetryAsync(async token =>
         {
+            var uploadBase = _configService.LoadConfig().Box.GetUploadBaseUrl();
             var fileInfo = new FileInfo(filePath);
             var totalBytes = fileInfo.Length;
 
             // 1. セッション作成 (POST /files/upload_sessions)
             var (createRes, createJson) = await CreateUploadSessionRequestAsync(
-                "https://upload.box.com/api/2.0/files/upload_sessions",
+                $"{uploadBase}/files/upload_sessions",
                 JsonSerializer.Serialize(new
                 {
                     folder_id = folderId,
@@ -640,7 +684,7 @@ public class BoxService
                 {
                     AppLogger.Info($"[BoxService] ℹ️ 同名大容量ZIPがBox上に既に存在するため新バージョンとして上書きします: {fileName} (File ID: {existingFileId})");
                     (createRes, createJson) = await CreateUploadSessionRequestAsync(
-                        $"https://upload.box.com/api/2.0/files/{existingFileId}/upload_sessions",
+                        $"{uploadBase}/files/{existingFileId}/upload_sessions",
                         JsonSerializer.Serialize(new
                         {
                             file_size = totalBytes,
@@ -839,9 +883,484 @@ public class BoxService
     }
 
     /// <summary>
-    /// 録音セッションを &lt;SessionId&gt;.zip に圧縮し、テーマ親フォルダ直下へ1ファイルとしてアップロード
+    /// UserLogin が未取得の場合に /users/me からベストエフォートで取得・同期する
+    /// </summary>
+    public async Task<string?> TryEnsureUserLoginAsync()
+    {
+        var boxConfig = _configService.LoadConfig().Box;
+        if (!string.IsNullOrWhiteSpace(boxConfig.UserLogin))
+        {
+            return boxConfig.UserLogin;
+        }
+
+        if (!boxConfig.IsAuthenticated)
+        {
+            return null;
+        }
+
+        try
+        {
+            await RefreshUserInfoAsync();
+            return _configService.LoadConfig().Box.UserLogin;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[BoxService] ユーザーログイン情報の取得スキップ: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 「個人限」テーマ用の自分専用Boxフォルダを解決（未作成なら個人ルート "0" 直下に自動作成）する
+    /// </summary>
+    public async Task<string> EnsurePersonalFolderAsync()
+    {
+        await _personalFolderLock.WaitAsync();
+        try
+        {
+            await TryEnsureUserLoginAsync();
+
+            var appConfig = _configService.LoadConfig();
+            var boxConfig = appConfig.Box;
+            var currentLogin = boxConfig.UserLogin;
+            var folderName = string.IsNullOrWhiteSpace(boxConfig.PersonalFolderName)
+                ? "WinMeetingRecorder_個人用"
+                : boxConfig.PersonalFolderName.Trim();
+
+            // 1. キャッシュ済みフォルダIDがあり、所有者が一致する場合はBox上で有効(active)か確認
+            if (!string.IsNullOrWhiteSpace(boxConfig.PersonalFolderId) &&
+                (string.IsNullOrWhiteSpace(currentLogin) ||
+                 string.IsNullOrWhiteSpace(boxConfig.PersonalFolderOwnerLogin) ||
+                 string.Equals(boxConfig.PersonalFolderOwnerLogin, currentLogin, StringComparison.OrdinalIgnoreCase)))
+            {
+                var cachedId = boxConfig.PersonalFolderId.Trim();
+                bool isAlive = await IsFolderActiveAsync(cachedId);
+                if (isAlive)
+                {
+                    if (!string.IsNullOrWhiteSpace(currentLogin) &&
+                        !string.Equals(boxConfig.PersonalFolderOwnerLogin, currentLogin, StringComparison.OrdinalIgnoreCase))
+                    {
+                        boxConfig.PersonalFolderOwnerLogin = currentLogin;
+                        _configService.SaveConfig(appConfig);
+                    }
+                    return cachedId;
+                }
+
+                AppLogger.Info($"[BoxService] ℹ️ キャッシュ済みの個人専用フォルダ({cachedId})が見つからないかゴミ箱にあるため、再確認・再作成します。");
+                boxConfig.PersonalFolderId = null;
+                boxConfig.PersonalFolderOwnerLogin = null;
+                _configService.SaveConfig(appConfig);
+            }
+
+            // 2. 個人ルート ("0") 直下に専用フォルダを作成 (既存時は 409 Conflict から既存IDを取得)
+            var resolvedFolderId = await ExecuteWithTokenRetryAsync(async token =>
+            {
+                var apiBase = _configService.LoadConfig().Box.GetApiBaseUrl();
+                var createBody = JsonSerializer.Serialize(new
+                {
+                    name = folderName,
+                    parent = new { id = "0" }
+                });
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, $"{apiBase}/folders")
+                {
+                    Content = new StringContent(createBody, Encoding.UTF8, "application/json")
+                };
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+                var res = await Http.SendAsync(req);
+                var jsonRes = await res.Content.ReadAsStringAsync();
+
+                if (res.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    throw new BoxUnauthorizedException($"個人専用フォルダ作成時の認証エラー (401 Unauthorized): {jsonRes}");
+                }
+
+                if (res.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(jsonRes);
+                    var createdId = doc.RootElement.GetProperty("id").GetString()!;
+                    AppLogger.Info($"📁 Box個人領域に自分専用フォルダを新規作成しました: {folderName} (Folder ID: {createdId})");
+                    return createdId;
+                }
+
+                if (res.StatusCode == HttpStatusCode.Conflict)
+                {
+                    var conflictId = TryExtractConflictFileId(jsonRes);
+                    if (!string.IsNullOrWhiteSpace(conflictId))
+                    {
+                        AppLogger.Info($"📁 Box個人領域の既存専用フォルダを使用します: {folderName} (Folder ID: {conflictId})");
+                        return conflictId;
+                    }
+
+                    // フォールバック: ルート直下一覧から同名フォルダを探索
+                    var foundId = await FindChildFolderByNameInternalAsync("0", folderName, token);
+                    if (!string.IsNullOrWhiteSpace(foundId))
+                    {
+                        AppLogger.Info($"📁 Box個人領域の既存専用フォルダを検出しました: {folderName} (Folder ID: {foundId})");
+                        return foundId;
+                    }
+                }
+
+                throw new InvalidOperationException($"個人専用Boxフォルダ ({folderName}) の作成・解決に失敗しました: {res.StatusCode} - {jsonRes}");
+            });
+
+            // 3. 解決された個人フォルダIDをキャッシュ保存
+            appConfig = _configService.LoadConfig();
+            appConfig.Box.PersonalFolderId = resolvedFolderId;
+            appConfig.Box.PersonalFolderOwnerLogin = appConfig.Box.UserLogin;
+            _configService.SaveConfig(appConfig);
+
+            return resolvedFolderId;
+        }
+        finally
+        {
+            _personalFolderLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// 既存の個人専用BoxフォルダがあればそのIDを返す（未作成の場合は新規作成せず null を返す：再キック巡回用）
+    /// </summary>
+    public async Task<string?> TryFindExistingPersonalFolderIdAsync()
+    {
+        await TryEnsureUserLoginAsync();
+        var appConfig = _configService.LoadConfig();
+        var boxConfig = appConfig.Box;
+        if (!boxConfig.IsAuthenticated) return null;
+
+        var currentLogin = boxConfig.UserLogin;
+        if (!string.IsNullOrWhiteSpace(boxConfig.PersonalFolderId) &&
+            (string.IsNullOrWhiteSpace(currentLogin) ||
+             string.IsNullOrWhiteSpace(boxConfig.PersonalFolderOwnerLogin) ||
+             string.Equals(boxConfig.PersonalFolderOwnerLogin, currentLogin, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (await IsFolderActiveAsync(boxConfig.PersonalFolderId))
+            {
+                return boxConfig.PersonalFolderId;
+            }
+        }
+
+        // 別PCで作成済みの可能性を考慮し、ルート("0")直下に同名フォルダが存在するかだけ軽量検索
+        var folderName = string.IsNullOrWhiteSpace(boxConfig.PersonalFolderName)
+            ? "WinMeetingRecorder_個人用"
+            : boxConfig.PersonalFolderName.Trim();
+
+        try
+        {
+            var foundId = await ExecuteWithTokenRetryAsync(token =>
+                FindChildFolderByNameInternalAsync("0", folderName, token));
+            if (!string.IsNullOrWhiteSpace(foundId))
+            {
+                appConfig = _configService.LoadConfig();
+                appConfig.Box.PersonalFolderId = foundId;
+                appConfig.Box.PersonalFolderOwnerLogin = appConfig.Box.UserLogin;
+                _configService.SaveConfig(appConfig);
+                return foundId;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[BoxService] 個人フォルダ探索スキップ: {ex.Message}");
+        }
+
+        return null;
+    }
+
+    private async Task<bool> IsFolderActiveAsync(string folderId)
+    {
+        try
+        {
+            return await ExecuteWithTokenRetryAsync(async token =>
+            {
+                var apiBase = _configService.LoadConfig().Box.GetApiBaseUrl();
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"{apiBase}/folders/{Uri.EscapeDataString(folderId)}?fields=id,name,item_status");
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+                var res = await Http.SendAsync(req);
+                var body = await res.Content.ReadAsStringAsync();
+
+                if (res.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    throw new BoxUnauthorizedException($"フォルダ確認認証エラー (401): {body}");
+                }
+
+                if (res.StatusCode == HttpStatusCode.NotFound || res.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    return false;
+                }
+
+                if (!res.IsSuccessStatusCode)
+                {
+                    return false;
+                }
+
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("item_status", out var statusProp))
+                {
+                    var st = statusProp.GetString();
+                    return string.IsNullOrEmpty(st) || string.Equals(st, "active", StringComparison.OrdinalIgnoreCase);
+                }
+                return true;
+            });
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task<string?> FindChildFolderByNameInternalAsync(string parentFolderId, string targetName, string token)
+    {
+        var apiBase = _configService.LoadConfig().Box.GetApiBaseUrl();
+        int offset = 0;
+        const int limit = 500;
+
+        while (offset < 3000)
+        {
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"{apiBase}/folders/{Uri.EscapeDataString(parentFolderId)}/items?fields=id,name,type,item_status&limit={limit}&offset={offset}");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            var res = await Http.SendAsync(req);
+            var body = await res.Content.ReadAsStringAsync();
+
+            if (res.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                throw new BoxUnauthorizedException($"フォルダ一覧取得認証エラー (401): {body}");
+            }
+
+            if (!res.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            int count = entries.GetArrayLength();
+            for (int i = 0; i < count; i++)
+            {
+                var entry = entries[i];
+                var type = entry.TryGetProperty("type", out var t) ? t.GetString() : null;
+                var name = entry.TryGetProperty("name", out var n) ? n.GetString() : null;
+                var status = entry.TryGetProperty("item_status", out var st) ? st.GetString() : "active";
+                if (string.Equals(type, "folder", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(name, targetName, StringComparison.OrdinalIgnoreCase) &&
+                    (string.IsNullOrEmpty(status) || string.Equals(status, "active", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return entry.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+                }
+            }
+
+            int totalCount = root.TryGetProperty("total_count", out var tc) ? tc.GetInt32() : count;
+            offset += count;
+            if (count == 0 || offset >= totalCount)
+            {
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 後段サーバへ渡すための一時Boxアクセストークンを発行する。
+    /// UseDownscopedToken == true の場合は Box Token Exchange API で指定フォルダのみに権限を限定した短命トークンを生成する。
+    /// </summary>
+    public async Task<BoxScopedTokenResult> AcquireScopedAccessTokenAsync(string targetFolderId, BackendConfig backendConfig)
+    {
+        var boxConfig = _configService.LoadConfig().Box;
+
+        // 長時間会議の文字起こし中にトークンが期限切れにならないよう、残り20分未満かつRefresh可能なら事前リフレッシュして約60分の寿命を確保
+        bool needProactiveRefresh =
+            string.IsNullOrWhiteSpace(boxConfig.DeveloperToken) &&
+            boxConfig.CanRefreshToken &&
+            (!boxConfig.TokenExpiresAt.HasValue || boxConfig.TokenExpiresAt.Value < DateTime.UtcNow.AddMinutes(20));
+
+        if (needProactiveRefresh)
+        {
+            await GetValidAccessTokenAsync(forceRefresh: true);
+        }
+
+        if (!backendConfig.UseDownscopedToken)
+        {
+            var parentToken = await GetValidAccessTokenAsync();
+            var latestBox = _configService.LoadConfig().Box;
+            int remainingSec = latestBox.TokenExpiresAt.HasValue
+                ? Math.Max(60, (int)(latestBox.TokenExpiresAt.Value - DateTime.UtcNow).TotalSeconds)
+                : 3600;
+            return new BoxScopedTokenResult(parentToken, remainingSec, IsDownscoped: false);
+        }
+
+        var scopes = string.IsNullOrWhiteSpace(backendConfig.DownscopeScopes)
+            ? "base_explorer item_download item_upload item_rename item_delete"
+            : backendConfig.DownscopeScopes.Trim();
+
+        var resourceUrl = $"https://api.box.com/2.0/folders/{targetFolderId}";
+
+        return await ExecuteWithTokenRetryAsync(async parentToken =>
+        {
+            var tokenUrl = _configService.LoadConfig().Box.GetOAuthTokenUrl();
+            var parameters = new Dictionary<string, string>
+            {
+                { "grant_type", "urn:ietf:params:oauth:grant-type:token-exchange" },
+                { "subject_token", parentToken },
+                { "subject_token_type", "urn:ietf:params:oauth:token-type:access_token" },
+                { "resource", resourceUrl },
+                { "scope", scopes }
+            };
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, tokenUrl)
+            {
+                Content = new FormUrlEncodedContent(parameters)
+            };
+
+            var res = await Http.SendAsync(req);
+            var body = await res.Content.ReadAsStringAsync();
+
+            if (res.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                throw new BoxUnauthorizedException($"Token Exchange (Downscope) 認証エラー (401): {body}");
+            }
+
+            if (!res.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException($"フォルダ限定一時トークン (Downscope) の発行に失敗しました ({res.StatusCode}): {body}");
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var scopedToken = root.GetProperty("access_token").GetString();
+            if (string.IsNullOrWhiteSpace(scopedToken))
+            {
+                throw new InvalidOperationException("Downscope レスポンスに access_token が含まれていません。");
+            }
+
+            int expiresIn = root.TryGetProperty("expires_in", out var expProp) && expProp.TryGetInt32(out var expVal)
+                ? expVal
+                : 3600;
+
+            return new BoxScopedTokenResult(scopedToken, expiresIn, IsDownscoped: true);
+        });
+    }
+
+    /// <summary>
+    /// 指定したBox親フォルダ直下に残っている .zip ファイル一覧を取得する (取りこぼし自動再キック用)
+    /// ※処理完了後にサブフォルダへ移動される仕様のため、親直下の .zip のみを走査する
+    /// </summary>
+    public async Task<List<BoxFolderZipItem>> ListRootZipFilesAsync(string folderId)
+    {
+        return await ExecuteWithTokenRetryAsync(async token =>
+        {
+            var apiBase = _configService.LoadConfig().Box.GetApiBaseUrl();
+            var results = new List<BoxFolderZipItem>();
+            int offset = 0;
+            const int limit = 500;
+
+            while (offset < 5000)
+            {
+                var url = $"{apiBase}/folders/{Uri.EscapeDataString(folderId)}/items?fields=id,name,type,size,created_at,modified_at,created_by,modified_by&limit={limit}&offset={offset}";
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+                var res = await Http.SendAsync(req);
+                var body = await res.Content.ReadAsStringAsync();
+
+                if (res.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    throw new BoxUnauthorizedException($"フォルダ内アイテム一覧取得の認証エラー (401): {body}");
+                }
+
+                if (!res.IsSuccessStatusCode)
+                {
+                    throw new InvalidOperationException($"Boxフォルダ({folderId})直下の一覧取得に失敗しました ({res.StatusCode}): {body}");
+                }
+
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Array)
+                {
+                    break;
+                }
+
+                int count = entries.GetArrayLength();
+                for (int i = 0; i < count; i++)
+                {
+                    var item = entries[i];
+                    var type = item.TryGetProperty("type", out var t) ? t.GetString() : null;
+                    if (!string.Equals(type, "file", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(id))
+                        continue;
+
+                    long size = item.TryGetProperty("size", out var sProp) && sProp.TryGetInt64(out var sVal) ? sVal : 0;
+                    var createdAt = TryParseUtcDateTime(item, "created_at") ?? DateTime.UtcNow;
+                    var modifiedAt = TryParseUtcDateTime(item, "modified_at") ?? createdAt;
+
+                    string? createdByLogin = item.TryGetProperty("created_by", out var cb) &&
+                                             cb.ValueKind == JsonValueKind.Object &&
+                                             cb.TryGetProperty("login", out var cbl)
+                        ? cbl.GetString()
+                        : null;
+
+                    string? modifiedByLogin = item.TryGetProperty("modified_by", out var mb) &&
+                                              mb.ValueKind == JsonValueKind.Object &&
+                                              mb.TryGetProperty("login", out var mbl)
+                        ? mbl.GetString()
+                        : null;
+
+                    results.Add(new BoxFolderZipItem(
+                        id,
+                        name,
+                        folderId,
+                        size,
+                        createdAt,
+                        modifiedAt,
+                        createdByLogin,
+                        modifiedByLogin));
+                }
+
+                int totalCount = root.TryGetProperty("total_count", out var tc) && tc.TryGetInt32(out var tcVal) ? tcVal : count;
+                offset += count;
+                if (count == 0 || offset >= totalCount)
+                {
+                    break;
+                }
+            }
+
+            return results;
+        });
+    }
+
+    private static DateTime? TryParseUtcDateTime(JsonElement element, string propertyName)
+    {
+        if (element.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
+        {
+            var raw = prop.GetString();
+            if (!string.IsNullOrWhiteSpace(raw) && DateTimeOffset.TryParse(raw, out var dto))
+            {
+                return dto.UtcDateTime;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 録音セッションを &lt;SessionId&gt;.zip に圧縮し、テーマ親フォルダ（個人限の場合は自動作成された自分専用フォルダ）直下へ1ファイルとしてアップロード
     /// ZIP直下構造: meeting_audio.mp3, images/*.jpg, meta.json (余計な親フォルダ階層なし)
-    /// 成功時はローカルのZIPファイルおよびスプール一時ファイルを自動クリーンアップ
+    /// 成功時はローカルのZIPファイルおよびスプール一時ファイルを自動クリーンアップし、後段サーバへ一時トークン付きPUSH通知を送信する
     /// </summary>
     public async Task<BoxUploadResult> UploadSessionAsync(
         string sessionDir, 
@@ -862,7 +1381,7 @@ public class BoxService
         var themeId = specifiedThemeId ?? metadata?.ThemeId ?? boxConfig.SelectedThemeId;
         var theme = themes.FirstOrDefault(t => t.Id == themeId) ?? themes.FirstOrDefault();
 
-        if (theme == null || string.IsNullOrWhiteSpace(theme.BoxFolderId))
+        if (theme == null || (!theme.IsPersonal && string.IsNullOrWhiteSpace(theme.BoxFolderId)))
         {
             AppLogger.Error("Boxアップロード失敗: アップロード先となる会議テーマ（BoxフォルダID）が未設定です。");
             return new BoxUploadResult(false, "アップロード先となる会議テーマ（BoxフォルダID）が未設定です。");
@@ -879,15 +1398,39 @@ public class BoxService
             return new BoxUploadResult(false, $"Box 認証トークンの準備に失敗しました: {ex.Message}");
         }
 
+        // 0.5 「個人限」テーマの場合は本人Box個人領域の専用フォルダを解決（未作成なら自動作成）
+        string targetFolderId;
+        try
+        {
+            if (theme.IsPersonal)
+            {
+                onProgress?.Invoke(5, "Box個人領域の自分専用フォルダを確認・準備中...", "個人フォルダ準備中");
+                targetFolderId = await EnsurePersonalFolderAsync();
+            }
+            else
+            {
+                await TryEnsureUserLoginAsync();
+                targetFolderId = theme.BoxFolderId.Trim();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"Boxアップロード失敗: 個人専用Boxフォルダの準備に失敗しました: {ex.Message}");
+            return new BoxUploadResult(false, $"個人専用Boxフォルダの準備に失敗しました: {ex.Message}");
+        }
+
+        appConfig = _configService.LoadConfig();
+        boxConfig = appConfig.Box;
+
         var trimmedSessionDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionDir));
-        var sessionId = !string.IsNullOrWhiteSpace(metadata.SessionId)
+        var sessionId = !string.IsNullOrWhiteSpace(metadata!.SessionId)
             ? metadata.SessionId.Trim()
             : new DirectoryInfo(trimmedSessionDir).Name;
         var zipFileName = $"{sessionId}.zip";
         var zipParentDir = Directory.GetParent(trimmedSessionDir)?.FullName ?? Path.GetTempPath();
         var zipPath = Path.Combine(zipParentDir, zipFileName);
 
-        AppLogger.Info($"🚀 BoxへのZIPアップロードを開始します (テーマ: {theme.Name}, 親フォルダ: {theme.BoxFolderId}, ファイル: {zipFileName})");
+        AppLogger.Info($"🚀 BoxへのZIPアップロードを開始します (テーマ: {theme.Name}{(theme.IsPersonal ? " [個人専用]" : "")}, 親フォルダ: {targetFolderId}, ファイル: {zipFileName})");
 
         try
         {
@@ -932,6 +1475,8 @@ public class BoxService
             {
                 SessionId = sessionId,
                 ThemeId = theme.Id,
+                IsPersonal = theme.IsPersonal,
+                UploadedBy = boxConfig.UserLogin,
                 Memo = metadata.Memo ?? "",
                 StartTime = startTimeStr,
                 DurationSec = (int)Math.Round(metadata.DurationSeconds),
@@ -942,7 +1487,7 @@ public class BoxService
 
             var metaJsonPath = Path.Combine(trimmedSessionDir, "meta.json");
             var metaJsonString = JsonSerializer.Serialize(metaObj, JsonOptions);
-            await File.WriteAllTextAsync(metaJsonPath, metaJsonString, Encoding.UTF8);
+            await File.WriteAllTextAsync(metaJsonPath, metaJsonString, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
             // 3. セッションまるごと <SessionId>.zip に圧縮 (zip直下に mp3, images/, meta.json)
             onProgress?.Invoke(10, $"セッションをZIP圧縮中: {zipFileName}", zipFileName);
@@ -952,26 +1497,26 @@ public class BoxService
 
             var zipSizeBytes = new FileInfo(zipPath).Length;
             var zipSizeMb = zipSizeBytes / 1024.0 / 1024.0;
-            AppLogger.Info($"📦 ZIP圧縮完了: {zipFileName} ({zipSizeMb:F2} MB) -> 親フォルダ {theme.BoxFolderId} 直下へアップロード開始");
+            AppLogger.Info($"📦 ZIP圧縮完了: {zipFileName} ({zipSizeMb:F2} MB) -> 親フォルダ {targetFolderId} 直下へアップロード開始");
 
             // 4. 親フォルダ直下へ <SessionId>.zip を1ファイルでアップロード (サブフォルダ作成なし)
             var uploadProgress = new SyncProgress<long>(bytesSent =>
             {
                 if (zipSizeBytes <= 0) return;
                 int uploadPct = Math.Clamp((int)(bytesSent * 100 / zipSizeBytes), 0, 100);
-                int overallPct = 20 + (int)(uploadPct * 0.70);
+                int overallPct = 20 + (int)(uploadPct * 0.68);
                 onProgress?.Invoke(overallPct, $"BoxへZIPアップロード中: {zipFileName} ({uploadPct}%)", $"{zipFileName} ({uploadPct}%)");
             });
 
             onProgress?.Invoke(20, $"BoxへZIPアップロード中: {zipFileName} (0%)", $"{zipFileName} (0%)");
-            var uploadedFileId = await UploadFileAsync(theme.BoxFolderId, zipPath, zipFileName, uploadProgress);
+            var uploadedFileId = await UploadFileAsync(targetFolderId, zipPath, zipFileName, uploadProgress);
 
             // 5. 二重安全確認: Box API でアップロード済みZIPファイルの実在・親フォルダ・サイズを厳格検証
-            onProgress?.Invoke(92, $"🔍 Box上のZIPファイル実在・サイズを確認中: {zipFileName}", "検証中...");
+            onProgress?.Invoke(90, $"🔍 Box上のZIPファイル実在・サイズを確認中: {zipFileName}", "検証中...");
             AppLogger.Info($"🔍 [二重安全確認] Box APIでZIPファイルの実在・サイズを検証中 (File ID: {uploadedFileId})...");
-            await VerifyUploadedFileAsync(uploadedFileId, zipFileName, theme.BoxFolderId, zipSizeBytes);
+            await VerifyUploadedFileAsync(uploadedFileId, zipFileName, targetFolderId, zipSizeBytes);
 
-            var folderUrl = boxConfig.GetFolderUrl(theme.BoxFolderId);
+            var folderUrl = boxConfig.GetFolderUrl(targetFolderId);
             var startTimeDisplay = metadata.StartTime.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
             var memoDisplay = !string.IsNullOrWhiteSpace(metadata.Memo) ? $" [メモ: {metadata.Memo}]" : "";
 
@@ -984,13 +1529,44 @@ public class BoxService
             TryCleanupSpoolFiles(trimmedSessionDir);
             AppLogger.Info($"🧹 ローカルZIPおよびスプール一時ファイルを安全に消去しました: {zipFileName}");
 
+            // 7. 後段社内サーバへのPUSH通知（設定されている場合のみ）
+            bool? pushSent = null;
+            string? pushMessage = null;
+            if (_postUploadCallback != null && appConfig.Backend.IsConfigured)
+            {
+                onProgress?.Invoke(96, $"📣 後段サーバへ文字起こし処理をPUSH通知中: {zipFileName}", "PUSH通知中...");
+                var uploadedInfo = new BoxUploadedSessionInfo(
+                    sessionId,
+                    metadata.Memo,
+                    theme,
+                    targetFolderId,
+                    uploadedFileId,
+                    zipFileName,
+                    zipSizeBytes,
+                    boxConfig.UserLogin,
+                    DateTime.UtcNow);
+
+                var pushOutcome = await _postUploadCallback(uploadedInfo);
+                if (pushOutcome.Attempted)
+                {
+                    pushSent = pushOutcome.Success;
+                    pushMessage = pushOutcome.Message;
+                }
+            }
+
+            var resultMessage = pushSent == false
+                ? $"BoxへのZIPアップロード ({zipFileName}) は完了しましたが、後段サーバ通知が未達です（後で自動再キックされます: {pushMessage}）。"
+                : $"Box へのZIPアップロード ({zipFileName}) および実在検証が完了しました。";
+
             return new BoxUploadResult(
                 true,
-                $"Box へのZIPアップロード ({zipFileName}) および実在検証が完了しました。",
-                theme.BoxFolderId,
+                resultMessage,
+                targetFolderId,
                 folderUrl,
                 uploadedFileId,
-                zipFileName);
+                zipFileName,
+                pushSent,
+                pushMessage);
         }
         catch (Exception ex)
         {
@@ -1063,7 +1639,8 @@ public class BoxService
     {
         await ExecuteWithTokenRetryAsync(async token =>
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.box.com/2.0/files/{fileId}?fields=id,name,size,parent");
+            var apiBase = _configService.LoadConfig().Box.GetApiBaseUrl();
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{apiBase}/files/{fileId}?fields=id,name,size,parent");
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
             var res = await Http.SendAsync(req);

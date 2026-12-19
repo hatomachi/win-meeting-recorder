@@ -48,10 +48,10 @@
           </div>
         </div>
 
-        <!-- 中央: 保存先テーマ 2択セグメントスイッチ (インライン) -->
+        <!-- 中央: 保存先テーマ 3択セグメントスイッチ (インライン: 社員限定 / 全体共有 / 個人限) -->
         <div class="flex items-center space-x-1">
           <div id="themeSegmentContainer" class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-700/80">
-            <!-- JSで動的生成: 例 [ 👥 社員限定 ] [ 🌐 全体共有 ] -->
+            <!-- JSで動的生成: 例 [ 👥 社員限定 ] [ 🌐 全体共有 ] [ 🔒 個人限 ] -->
             <button class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400">テーマ読込中...</button>
           </div>
           <select id="themeSelect" class="hidden"></select>
@@ -252,7 +252,7 @@
         <div class="flex items-center justify-between pb-3 border-b border-slate-800">
           <h2 class="text-sm font-bold text-white flex items-center space-x-2">
             <span>⚙️</span>
-            <span>詳細設定 (Box連携 ＆ 画面キャプチャ)</span>
+            <span>詳細設定 (Box連携・後段サーバ ＆ 画面キャプチャ)</span>
           </h2>
           <button id="closeSettingsBtn" class="text-slate-400 hover:text-white text-lg p-1">✕</button>
         </div>
@@ -280,9 +280,14 @@
               <input type="text" id="boxDomain" placeholder="例: mycompany" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200">
             </div>
             <div>
+              <label class="block text-slate-400 text-[11px] mb-0.5">「🔒 個人限」用の個人専用Boxフォルダ名</label>
+              <input type="text" id="boxPersonalFolderName" placeholder="WinMeetingRecorder_個人用" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200">
+              <p class="text-[10px] text-slate-500 mt-0.5">※ 「🔒 個人限」を選ぶと、ログイン中ユーザー自身のBoxルート直下にこの名前で自動作成されます。</p>
+            </div>
+            <div>
               <label class="block text-slate-400 text-[11px] mb-0.5">既定フォールバックBoxフォルダID (任意)</label>
               <input type="text" id="boxSharedFolderId" placeholder="テーマ設定外の予備ID" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200">
-              <p class="text-[10px] text-slate-500 mt-0.5">※ テーマ（社員限定・全体共有等）のフォルダIDは exe同フォルダの config.json で設定します。</p>
+              <p class="text-[10px] text-slate-500 mt-0.5">※ 共有テーマ（社員限定・全体共有）のフォルダIDは exe同フォルダの config.json で設定します。</p>
             </div>
             <div>
               <label class="block text-slate-400 text-[11px] mb-0.5">Developer Token (一時テスト用・任意)</label>
@@ -312,6 +317,81 @@
               </button>
             </div>
             <div id="boxStatusResult" class="text-[10px] min-h-[1rem] break-all text-slate-400"></div>
+          </div>
+        </div>
+
+        <!-- 後段社内サーバ連携 (PUSH通知 ＆ 未処理ZIP自動再キック) -->
+        <div class="border border-slate-800 rounded-xl bg-slate-950/50 p-3.5 space-y-2.5 text-xs">
+          <h3 class="font-semibold text-slate-300 flex items-center space-x-1.5">
+            <span>📣</span>
+            <span>後段社内サーバ連携 (一時トークンPUSH通知 ＆ 未処理ZIP自動再キック)</span>
+          </h3>
+          <div class="space-y-2">
+            <div>
+              <label class="block text-slate-400 text-[11px] mb-0.5">後段サーバ PUSH通知先URL (config.json 外出し可)</label>
+              <input type="text" id="backendPushUrl" placeholder="例: https://internal-server.corp.local/api/kick (空欄でPUSH無効)" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200">
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <div>
+                <label class="block text-slate-400 text-[11px] mb-0.5">認証ヘッダ名</label>
+                <input type="text" id="backendAuthHeaderName" placeholder="Authorization" value="Authorization" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200">
+              </div>
+              <div class="col-span-2">
+                <label class="block text-slate-400 text-[11px] mb-0.5">認証トークン / APIキー (任意)</label>
+                <div class="relative">
+                  <input type="password" id="backendAuthToken" placeholder="未設定ならヘッダ付与なし" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 pr-14">
+                  <button type="button" id="toggleBackendTokenVisibility" class="absolute right-2 top-1 text-[10px] text-slate-400 hover:text-slate-200">表示</button>
+                </div>
+              </div>
+            </div>
+            <div class="space-y-1.5 pt-1">
+              <label class="flex items-center space-x-1.5 cursor-pointer">
+                <input type="checkbox" id="backendBypassProxy" checked class="rounded bg-slate-900 border-slate-700 text-indigo-600 focus:ring-0">
+                <span class="text-slate-300 text-[11px]">プロキシをバイパスして社内サーバへ直接通信する (推奨)</span>
+              </label>
+              <label class="flex items-center space-x-1.5 cursor-pointer">
+                <input type="checkbox" id="backendIgnoreSsl" class="rounded bg-slate-900 border-slate-700 text-indigo-600 focus:ring-0">
+                <span class="text-slate-400 text-[11px]">社内プライベートCA・自己署名SSL証明書エラーを無視する</span>
+              </label>
+              <label class="flex items-center space-x-1.5 cursor-pointer">
+                <input type="checkbox" id="backendUseDownscope" checked class="rounded bg-slate-900 border-slate-700 text-teal-600 focus:ring-0">
+                <span class="text-slate-300 text-[11px]">対象Boxフォルダのみに権限を絞った一時トークン (Downscope) を渡す</span>
+              </label>
+              <label class="flex items-center space-x-1.5 cursor-pointer">
+                <input type="checkbox" id="backendEnableAutoRekick" checked class="rounded bg-slate-900 border-slate-700 text-indigo-600 focus:ring-0">
+                <span class="text-slate-300 text-[11px]">親フォルダ直下に未処理のまま残っているZIPを検知して自動再キックする</span>
+              </label>
+              <label class="flex items-center space-x-1.5 cursor-pointer">
+                <input type="checkbox" id="backendRekickOwnOnly" checked class="rounded bg-slate-900 border-slate-700 text-indigo-600 focus:ring-0">
+                <span class="text-slate-400 text-[11px]">共有フォルダは自分がアップロードしたZIPのみ再キック (全員からの多重実行防止)</span>
+              </label>
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-[11px] pt-0.5">
+              <div>
+                <label class="block text-slate-400 mb-0.5">未処理判定までの猶予時間 (分)</label>
+                <input type="number" id="backendRekickStaleMin" min="0" max="1440" value="30" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200">
+              </div>
+              <div>
+                <label class="block text-slate-400 mb-0.5">定期チェック間隔 (分, 0で無効)</label>
+                <input type="number" id="backendRekickIntervalMin" min="0" max="1440" value="30" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200">
+              </div>
+            </div>
+            <div>
+              <label class="block text-slate-400 text-[11px] mb-0.5">Downscope スコープ指定</label>
+              <input type="text" id="backendDownscopeScopes" value="base_explorer item_download item_upload item_rename item_delete" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 font-mono text-[11px] text-slate-300">
+            </div>
+            <div class="flex flex-wrap gap-2 pt-1.5">
+              <button id="testBackendBtn" type="button" class="flex-1 py-1.5 px-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition text-xs whitespace-nowrap">
+                📡 疎通テスト
+              </button>
+              <button id="manualRekickBtn" type="button" class="flex-1 py-1.5 px-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-medium transition text-xs whitespace-nowrap">
+                🔄 未処理ZIP確認・再キック
+              </button>
+              <button id="saveBackendConfigBtn" type="button" class="flex-1 py-1.5 px-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium transition text-xs whitespace-nowrap">
+                💾 サーバ設定保存
+              </button>
+            </div>
+            <div id="backendStatusResult" class="text-[10px] min-h-[1rem] break-all text-slate-400"></div>
           </div>
         </div>
 
@@ -528,6 +608,7 @@
     const boxClientId = document.getElementById('boxClientId');
     const boxClientSecret = document.getElementById('boxClientSecret');
     const boxSharedFolderId = document.getElementById('boxSharedFolderId');
+    const boxPersonalFolderName = document.getElementById('boxPersonalFolderName');
     const boxDomain = document.getElementById('boxDomain');
     const boxDevToken = document.getElementById('boxDevToken');
     const boxAutoUpload = document.getElementById('boxAutoUpload');
@@ -537,6 +618,24 @@
     const boxStatusResult = document.getElementById('boxStatusResult');
     const toggleSecretVisibility = document.getElementById('toggleSecretVisibility');
     const toggleDevTokenVisibility = document.getElementById('toggleDevTokenVisibility');
+
+    // 後段社内サーバ連携 UI
+    const backendPushUrl = document.getElementById('backendPushUrl');
+    const backendAuthHeaderName = document.getElementById('backendAuthHeaderName');
+    const backendAuthToken = document.getElementById('backendAuthToken');
+    const toggleBackendTokenVisibility = document.getElementById('toggleBackendTokenVisibility');
+    const backendBypassProxy = document.getElementById('backendBypassProxy');
+    const backendIgnoreSsl = document.getElementById('backendIgnoreSsl');
+    const backendUseDownscope = document.getElementById('backendUseDownscope');
+    const backendEnableAutoRekick = document.getElementById('backendEnableAutoRekick');
+    const backendRekickOwnOnly = document.getElementById('backendRekickOwnOnly');
+    const backendRekickStaleMin = document.getElementById('backendRekickStaleMin');
+    const backendRekickIntervalMin = document.getElementById('backendRekickIntervalMin');
+    const backendDownscopeScopes = document.getElementById('backendDownscopeScopes');
+    const testBackendBtn = document.getElementById('testBackendBtn');
+    const manualRekickBtn = document.getElementById('manualRekickBtn');
+    const saveBackendConfigBtn = document.getElementById('saveBackendConfigBtn');
+    const backendStatusResult = document.getElementById('backendStatusResult');
 
     // 画面キャプチャ設定 UI
     const screenCheckIntervalSec = document.getElementById('screenCheckIntervalSec');
@@ -680,6 +779,11 @@
       toggleDevTokenVisibility.textContent = boxDevToken.type === 'password' ? '表示' : '伏せる';
     });
 
+    toggleBackendTokenVisibility.addEventListener('click', () => {
+      backendAuthToken.type = backendAuthToken.type === 'password' ? 'text' : 'password';
+      toggleBackendTokenVisibility.textContent = backendAuthToken.type === 'password' ? '表示' : '伏せる';
+    });
+
     // 初期化ロード
     async function init() {
       await loadDevices();
@@ -763,7 +867,24 @@
       }
     }
 
-    // テーマ一覧読み込み ＆ インライン2連スイッチ描画
+    function isPersonalThemeObj(t) {
+      if (!t) return false;
+      const boxId = (t.box_folder_id || t.box_id || t.boxFolderId || '').toLowerCase();
+      return t.is_personal === true ||
+        (t.id && t.id.toLowerCase() === 'personal') ||
+        boxId === 'personal' ||
+        boxId === 'auto_personal' ||
+        !!(t.name && t.name.includes('個人'));
+    }
+
+    function getThemeIcon(t) {
+      if (isPersonalThemeObj(t)) return '🔒';
+      if (t && t.name && t.name.includes('社員')) return '👥';
+      if (t && t.name && t.name.includes('全体')) return '🌐';
+      return '📁';
+    }
+
+    // テーマ一覧読み込み ＆ インラインスイッチ描画
     async function loadThemes(forceRefresh = false) {
       try {
         const url = forceRefresh ? '/api/box/themes/refresh' : '/api/box/themes';
@@ -773,7 +894,7 @@
 
         const statusRes = await fetch('/api/box/status');
         const status = await statusRes.json();
-        currentSelectedThemeId = status.selectedThemeId || (cachedThemes[0] ? cachedThemes[0].id : null);
+        currentSelectedThemeId = status.activeThemeId || status.selectedThemeId || (cachedThemes[0] ? cachedThemes[0].id : null);
 
         renderThemeSegment();
       } catch (err) {
@@ -792,10 +913,15 @@
       cachedThemes.forEach(t => {
         const btn = document.createElement('button');
         const isSelected = t.id === currentSelectedThemeId;
-        const icon = t.name.includes('社員') ? '👥 ' : (t.name.includes('全体') ? '🌐 ' : '📁 ');
+        const personal = isPersonalThemeObj(t);
+        const icon = getThemeIcon(t) + ' ';
         btn.innerHTML = `<span>${icon}</span><span>${escapeHtml(t.name)}</span>`;
+        if (personal) {
+          btn.title = '自分のBox個人領域に専用フォルダを自動作成して保存します（他人は閲覧不可）';
+        }
+        const activeColorCls = personal ? 'bg-teal-600 text-white' : 'bg-indigo-600 text-white';
         btn.className = isSelected 
-          ? 'px-2.5 py-1 rounded-md text-xs font-bold bg-indigo-600 text-white shadow-sm transition' 
+          ? `px-2.5 py-1 rounded-md text-xs font-bold ${activeColorCls} shadow-sm transition` 
           : 'px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-900 transition';
         
         btn.addEventListener('click', async () => {
@@ -860,6 +986,7 @@
           clientId: boxClientId.value.trim(),
           clientSecret: boxClientSecret.value.trim(),
           sharedFolderId: boxSharedFolderId.value.trim(),
+          personalFolderName: boxPersonalFolderName.value.trim() || 'WinMeetingRecorder_個人用',
           domain: boxDomain.value.trim() || null,
           developerToken: boxDevToken.value.trim() || null,
           autoUploadOnStop: boxAutoUpload.checked,
@@ -887,6 +1014,108 @@
       } finally {
         saveBoxConfigBtn.disabled = false;
         saveBoxConfigBtn.textContent = '💾 設定保存';
+      }
+    });
+
+    function collectBackendConfigPayload() {
+      const staleParsed = parseInt(backendRekickStaleMin.value, 10);
+      const intervalParsed = parseInt(backendRekickIntervalMin.value, 10);
+      return {
+        pushUrl: backendPushUrl.value.trim(),
+        authHeaderName: backendAuthHeaderName.value.trim() || 'Authorization',
+        authToken: backendAuthToken.value.trim(),
+        bypassProxy: backendBypassProxy.checked,
+        ignoreSslErrors: backendIgnoreSsl.checked,
+        useDownscopedToken: backendUseDownscope.checked,
+        downscopeScopes: backendDownscopeScopes.value.trim() || 'base_explorer item_download item_upload item_rename item_delete',
+        enableAutoRekick: backendEnableAutoRekick.checked,
+        rekickSharedOwnFilesOnly: backendRekickOwnOnly.checked,
+        rekickStaleMinutes: Number.isNaN(staleParsed) ? 30 : Math.max(0, staleParsed),
+        rekickCheckIntervalMinutes: Number.isNaN(intervalParsed) ? 30 : Math.max(0, intervalParsed)
+      };
+    }
+
+    saveBackendConfigBtn.addEventListener('click', async () => {
+      try {
+        saveBackendConfigBtn.disabled = true;
+        saveBackendConfigBtn.textContent = '保存中...';
+        const req = collectBackendConfigPayload();
+        const res = await fetch('/api/config/backend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req)
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`HTTP ${res.status}: ${errText}`);
+        }
+        backendStatusResult.textContent = '✅ 後段サーバ連携設定を保存しました。';
+        backendStatusResult.className = 'text-[11px] text-emerald-400 mt-1';
+        await loadConfig();
+      } catch (err) {
+        backendStatusResult.textContent = '❌ 保存エラー: ' + err.message;
+        backendStatusResult.className = 'text-[11px] text-rose-400 mt-1';
+      } finally {
+        saveBackendConfigBtn.disabled = false;
+        saveBackendConfigBtn.textContent = '💾 サーバ設定保存';
+      }
+    });
+
+    testBackendBtn.addEventListener('click', async () => {
+      try {
+        testBackendBtn.disabled = true;
+        testBackendBtn.textContent = '⏳ テスト中...';
+        backendStatusResult.textContent = '後段サーバへ疎通確認中...';
+        backendStatusResult.className = 'text-[11px] text-slate-400 mt-1';
+        const req = collectBackendConfigPayload();
+        const res = await fetch('/api/backend/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req)
+        });
+        const data = await res.json();
+        if (data.success) {
+          backendStatusResult.textContent = `✅ ${data.message}`;
+          backendStatusResult.className = 'text-[11px] text-emerald-400 mt-1';
+        } else {
+          backendStatusResult.textContent = `⚠️ ${data.message || '疎通テストに失敗しました'}`;
+          backendStatusResult.className = 'text-[11px] text-amber-300 mt-1';
+        }
+      } catch (err) {
+        backendStatusResult.textContent = '❌ 通信エラー: ' + err.message;
+        backendStatusResult.className = 'text-[11px] text-rose-400 mt-1';
+      } finally {
+        testBackendBtn.disabled = false;
+        testBackendBtn.textContent = '📡 疎通テスト';
+      }
+    });
+
+    manualRekickBtn.addEventListener('click', async () => {
+      try {
+        manualRekickBtn.disabled = true;
+        manualRekickBtn.textContent = '⏳ 走査中...';
+        backendStatusResult.textContent = 'Box親フォルダ直下の未処理ZIPを確認中...';
+        backendStatusResult.className = 'text-[11px] text-slate-400 mt-1';
+        const res = await fetch('/api/backend/rekick', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ignoreStaleAge: false })
+        });
+        const data = await res.json();
+        if (data.success) {
+          backendStatusResult.textContent = `✅ ${data.message}`;
+          backendStatusResult.className = 'text-[11px] text-emerald-400 mt-1';
+        } else {
+          backendStatusResult.textContent = `⚠️ ${data.message || '未処理ZIP確認中にエラーが発生しました'}`;
+          backendStatusResult.className = 'text-[11px] text-amber-300 mt-1';
+        }
+        await loadLogs();
+      } catch (err) {
+        backendStatusResult.textContent = '❌ 再キック実行エラー: ' + err.message;
+        backendStatusResult.className = 'text-[11px] text-rose-400 mt-1';
+      } finally {
+        manualRekickBtn.disabled = false;
+        manualRekickBtn.textContent = '🔄 未処理ZIP確認・再キック';
       }
     });
 
@@ -933,11 +1162,25 @@
           boxClientId.value = cfg.box.clientId || '';
           boxClientSecret.value = cfg.box.clientSecret || '';
           boxSharedFolderId.value = cfg.box.sharedFolderId || '';
+          boxPersonalFolderName.value = cfg.box.personalFolderName || 'WinMeetingRecorder_個人用';
           boxDomain.value = cfg.box.domain || '';
           boxDevToken.value = cfg.box.developerToken || '';
           boxAutoUpload.checked = cfg.box.autoUploadOnStop ?? true;
           boxBypassProxy.checked = cfg.box.bypassProxy ?? false;
           updateSessionAutoUploadUI(boxAutoUpload.checked);
+        }
+        if (cfg.backend) {
+          backendPushUrl.value = cfg.backend.pushUrl || '';
+          backendAuthHeaderName.value = cfg.backend.authHeaderName || 'Authorization';
+          backendAuthToken.value = cfg.backend.authToken || '';
+          backendBypassProxy.checked = cfg.backend.bypassProxy ?? true;
+          backendIgnoreSsl.checked = cfg.backend.ignoreSslErrors ?? false;
+          backendUseDownscope.checked = cfg.backend.useDownscopedToken ?? true;
+          backendEnableAutoRekick.checked = cfg.backend.enableAutoRekick ?? true;
+          backendRekickOwnOnly.checked = cfg.backend.rekickSharedOwnFilesOnly ?? true;
+          backendRekickStaleMin.value = cfg.backend.rekickStaleMinutes ?? 30;
+          backendRekickIntervalMin.value = cfg.backend.rekickCheckIntervalMinutes ?? 30;
+          backendDownscopeScopes.value = cfg.backend.downscopeScopes || 'base_explorer item_download item_upload item_rename item_delete';
         }
         if (cfg.screen) {
           const sec = cfg.screen.checkIntervalSec ?? Math.round((cfg.screen.checkIntervalMs || 5000) / 1000);
@@ -1135,7 +1378,11 @@
         if (res.ok) {
           if (data.boxUpload && data.boxUpload.success) {
             uploadProgressBar.style.width = '100%';
-            uploadStatusText.textContent = '✅ BoxへのZIPアップロードが完了しました！';
+            uploadStatusText.textContent = data.boxUpload.pushSent === false
+              ? '✅ BoxへのZIP格納完了（⚠️ 後段サーバ通知は後で自動再キックされます）'
+              : (data.boxUpload.pushSent === true
+                ? '✅ BoxへのZIP格納 ＆ 後段サーバへの処理キックが完了しました！'
+                : '✅ BoxへのZIPアップロードが完了しました！');
             uploadCountBadge.textContent = '完了';
             uploadSuccessMessage.classList.remove('hidden');
             if (data.boxUpload.folderUrl) {
@@ -1748,15 +1995,18 @@
           const currentTheme = item.themeId || currentSelectedThemeId;
           const isActiveNow = isRecording && activeSessionId === item.sessionId;
 
-          // テーマ2連スイッチのHTML生成
+          // テーマ切替スイッチのHTML生成 (社員限定 / 全体共有 / 🔒個人限)
           let themeButtonsHtml = '<div class="inline-flex rounded bg-slate-950 p-0.5 border border-slate-700/60">';
           cachedThemes.forEach(t => {
             const isSel = t.id === currentTheme;
-            const icon = t.name.includes('社員') ? '👥' : (t.name.includes('全体') ? '🌐' : '📁');
+            const personal = isPersonalThemeObj(t);
+            const icon = getThemeIcon(t);
+            const activeBg = personal ? 'bg-teal-600 text-white' : 'bg-indigo-600 text-white';
             const cls = isSel 
-              ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600 text-white' 
+              ? `px-2 py-0.5 rounded text-[10px] font-bold ${activeBg}` 
               : 'px-2 py-0.5 rounded text-[10px] font-medium text-slate-400 hover:text-slate-200';
-            themeButtonsHtml += `<button onclick="updateSpoolTheme('${sessionEscaped}', '${escapeHtml(t.id)}')" class="${cls}">${icon} ${escapeHtml(t.name)}</button>`;
+            const titleAttr = personal ? ' title="自分のBox個人専用フォルダへ送る"' : '';
+            themeButtonsHtml += `<button onclick="updateSpoolTheme('${sessionEscaped}', '${escapeHtml(t.id)}')" class="${cls}"${titleAttr}>${icon} ${escapeHtml(t.name)}</button>`;
           });
           themeButtonsHtml += '</div>';
 
@@ -1865,13 +2115,16 @@
       const targetThemeId = (item && item.themeId) || currentSelectedThemeId;
       const targetTheme = cachedThemes.find(t => t.id === targetThemeId);
       const themeName = targetTheme ? targetTheme.name : '既定';
+      const personalHint = isPersonalThemeObj(targetTheme)
+        ? '\n🔒 保存先: 自分のBox個人領域（自分専用フォルダへ自動保存）'
+        : '';
 
       const memoText = item && item.memo ? `\n📝 メモ: 【${item.memo}】` : '';
 
       const confirmMsg =
-        `セッション ${sessionId} をBoxへアップロードしますか？\n` +
+        `セッション ${sessionId} をBoxへアップロードしますか？` +
         `${memoText}\n\n` +
-        `📁 保存先テーマ: 【${themeName}】`;
+        `📁 保存先テーマ: 【${themeName}】${personalHint}`;
 
       if (!confirm(confirmMsg)) return;
 
@@ -1891,7 +2144,11 @@
         const data = await res.json();
         if (data.success) {
           uploadProgressBar.style.width = '100%';
-          uploadStatusText.textContent = '✅ Box へのZIPアップロードが完了しました！';
+          uploadStatusText.textContent = data.pushSent === false
+            ? '✅ BoxへのZIP格納完了（⚠️ 後段サーバ通知は後で自動再キックされます）'
+            : (data.pushSent === true
+              ? '✅ Box へのZIP格納 ＆ 後段サーバPUSH通知が完了しました！'
+              : '✅ Box へのZIPアップロードが完了しました！');
           uploadCountBadge.textContent = '完了';
           uploadSuccessMessage.classList.remove('hidden');
           if (data.folderUrl) {
@@ -1935,7 +2192,7 @@
       let cls = 'text-slate-400';
       let bg = '';
       
-      if (line.includes('【Box格納完了】')) {
+      if (line.includes('【Box格納完了】') || line.includes('【後段サーバPUSH完了】') || line.includes('【未処理ZIP再キック完了】')) {
         cls = 'text-emerald-300 font-bold';
         bg = 'bg-emerald-950/60 border border-emerald-800/80 px-1.5 py-0.5 rounded my-0.5';
       } else if (line.includes('❌') || line.includes('エラー') || line.includes('FAIL')) {

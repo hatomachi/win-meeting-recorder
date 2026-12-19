@@ -63,6 +63,7 @@ public class AppConfig
 {
     public ScreenConfig Screen { get; set; } = new();
     public BoxConfig Box { get; set; } = new();
+    public BackendConfig Backend { get; set; } = new();
     public GitLabConfig GitLab { get; set; } = new();
     public WhisperConfig Whisper { get; set; } = new();
     public AiConfig Ai { get; set; } = new();

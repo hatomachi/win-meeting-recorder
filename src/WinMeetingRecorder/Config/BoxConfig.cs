@@ -60,6 +60,46 @@ public class BoxConfig
     public string Domain { get; set; } = "";
 
     /// <summary>
+    /// 「個人限」選択時に各ユーザーのBoxルート("0")直下へ自動作成する専用フォルダ名
+    /// </summary>
+    public string PersonalFolderName { get; set; } = "WinMeetingRecorder_個人用";
+
+    /// <summary>
+    /// 自動作成・解決された個人専用BoxフォルダIDのキャッシュ
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PersonalFolderId { get; set; }
+
+    /// <summary>
+    /// キャッシュされた PersonalFolderId の所有者ログインID (アカウント切替時の誤用防止)
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PersonalFolderOwnerLogin { get; set; }
+
+    /// <summary>
+    /// テーマ一覧に「個人限」選択肢を常に有効化するか (デフォルト: true)
+    /// </summary>
+    public bool EnablePersonalTheme { get; set; } = true;
+
+    /// <summary>
+    /// Box REST API ベースURL上書き (検証・モック用、通常は null で標準 https://api.box.com/2.0)
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ApiBaseUrl { get; set; }
+
+    /// <summary>
+    /// Box Upload API ベースURL上書き (検証・モック用、通常は null で標準 https://upload.box.com/api/2.0)
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UploadBaseUrl { get; set; }
+
+    /// <summary>
+    /// Box OAuth2 トークンエンドポイントURL上書き (検証・モック用、通常は null で標準 https://api.box.com/oauth2/token)
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OAuthTokenUrl { get; set; }
+
+    /// <summary>
     /// 現在選択されている会議テーマID
     /// </summary>
     public string SelectedThemeId { get; set; } = "employee_only";
@@ -93,9 +133,19 @@ public class BoxConfig
         return new List<MeetingTheme>
         {
             new() { Id = "employee_only", Name = "社員限定", BoxFolderId = defaultBoxId },
-            new() { Id = "all_share", Name = "全体共有", BoxFolderId = defaultBoxId }
+            new() { Id = "all_share", Name = "全体共有", BoxFolderId = defaultBoxId },
+            new() { Id = "personal", Name = "個人限", BoxFolderId = MeetingTheme.PersonalBoxIdKeyword }
         };
     }
+
+    public string GetApiBaseUrl() =>
+        string.IsNullOrWhiteSpace(ApiBaseUrl) ? "https://api.box.com/2.0" : ApiBaseUrl.Trim().TrimEnd('/');
+
+    public string GetUploadBaseUrl() =>
+        string.IsNullOrWhiteSpace(UploadBaseUrl) ? "https://upload.box.com/api/2.0" : UploadBaseUrl.Trim().TrimEnd('/');
+
+    public string GetOAuthTokenUrl() =>
+        string.IsNullOrWhiteSpace(OAuthTokenUrl) ? "https://api.box.com/oauth2/token" : OAuthTokenUrl.Trim();
 
     /// <summary>
     /// 録音停止時にBoxへ自動アップロード＆スプール消去するか (デフォルト: true)

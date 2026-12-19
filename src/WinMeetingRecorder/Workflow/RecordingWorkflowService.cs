@@ -763,8 +763,11 @@ public class RecordingWorkflowService
                 if (boxResult.Success && metadata != null)
                 {
                     metadata.Pipeline.Upload = "success";
-                    UpdateProgress("completed", "✅ BoxへのZIPアップロード完了！", 100);
-                    PipelineCompleted?.Invoke("会議記録(ZIP)のBoxへのアップロードが完了しました！");
+                    string doneMsg = boxResult.PushSent == false
+                        ? "✅ BoxへのZIP格納完了（⚠️ 後段サーバ通知は後で自動再キック）"
+                        : "✅ BoxへのZIPアップロード完了！";
+                    UpdateProgress("completed", doneMsg, 100);
+                    PipelineCompleted?.Invoke(doneMsg);
                 }
                 else if (metadata != null)
                 {

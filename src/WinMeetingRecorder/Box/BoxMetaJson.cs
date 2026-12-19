@@ -14,6 +14,13 @@ public class BoxMetaJson
     [JsonPropertyName("theme_id")]
     public string ThemeId { get; set; } = "";
 
+    [JsonPropertyName("is_personal")]
+    public bool IsPersonal { get; set; }
+
+    [JsonPropertyName("uploaded_by")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UploadedBy { get; set; }
+
     [JsonPropertyName("memo")]
     public string? Memo { get; set; }
 
